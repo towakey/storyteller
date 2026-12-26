@@ -1,0 +1,276 @@
+<?php
+
+declare(strict_types=1);
+
+require __DIR__ . '/store.php';
+require __DIR__ . '/ai.php';
+require __DIR__ . '/update.php';
+
+header('Content-Security-Policy: default-src \'none\'; style-src \'self\'; script-src \'self\'; form-action \'self\'; base-uri \'none\'; frame-ancestors \'none\'');
+header('X-Content-Type-Options: nosniff');
+header('Referrer-Policy: no-referrer');
+header('Cache-Control: no-store');
+header('Content-Type: text/html; charset=UTF-8');
+
+$secure = $production || (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off');
+$cookiePath = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'])), '/') . '/';
+session_name('storyteller_session');
+session_start([
+    'use_strict_mode' => 1, 'use_only_cookies' => 1, 'cookie_path' => $cookiePath,
+    'cookie_secure' => $secure, 'cookie_httponly' => true, 'cookie_samesite' => 'Lax',
+]);
+$_SESSION['csrf'] ??= bin2hex(random_bytes(32));
+
+function redirect(string $where = './'): never
+{
+    header('Location: ' . $where, true, 303);
+    exit;
+}
+
+function novelUrl(int $id, string $anchor = ''): string
+{
+    return '?novel=' . $id . ($anchor !== '' ? '#' . $anchor : '');
+}
+
+function submittedBlock(): array
+{
+    return [text($_POST['title'] ?? null, 100, '見出し'), text($_POST['body'] ?? null, 12000, '内容', false)];
+}
+
+try {
+    $db = database($root . '/storage/storyteller.sqlite');
+} catch (Throwable $error) {
+    error_log('Storyteller storage initialization failed: ' . $error::class);
+    http_response_code(503);
+    exit('データベースを開けません。管理者にお問い合わせください。');
+}
+$keyPath = $root . '/storage/app.key';
+$userId = (int) ($_SESSION['user_id'] ?? 0);
+if ($userId && !query($db, 'SELECT id FROM users WHERE id = ?', [$userId])->fetchColumn()) {
+    unset($_SESSION['user_id']);
+    $userId = 0;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $token = $_POST['csrf'] ?? null;
+    if (!is_string($token) || !hash_equals($_SESSION['csrf'], $token)) {
+        http_response_code(403);
+        exit('フォームの有効期限切れです。ページを開き直してください。');
+    }
+    $action = $_POST['action'] ?? '';
+    $novelId = number($_POST['novel_id'] ?? null);
+    $location = './';
+    try {
+        if (!$userId) {
+            if ($action !== 'login') {
+                throw new UserError('先にログインしてください。');
+            }
+            $password = $_POST['password'] ?? '';
+            $user = login($db, text($_POST['username'] ?? null, 64, 'ユーザー名'),
+                is_string($password) ? $password : '', $_SERVER['REMOTE_ADDR'] ?? '', time());
+            session_regenerate_id(true);
+            $_SESSION = ['user_id' => $user, 'csrf' => bin2hex(random_bytes(32))];
+            redirect();
+        }
+        if ($action === 'logout') {
+            $_SESSION = [];
+            setcookie(session_name(), '', ['expires' => time() - 3600, 'path' => $cookiePath, 'secure' => $secure, 'httponly' => true, 'samesite' => 'Lax']);
+            session_destroy();
+            redirect();
+        }
+        if ($action === 'apply_update') {
+            $location = '?settings=1#app-update';
+            if (!$production) {
+                throw new UserError('ワンクリック更新は本番環境でのみ実行できます。');
+            }
+            if (function_exists('set_time_limit')) {
+                set_time_limit(50);
+            }
+            $updated = applyUpdate($root, $_POST['update_commit'] ?? null);
+            $_SESSION['update_status'] = ['latest' => $updated, 'error' => '', 'until' => time() + 300];
+            $_SESSION['notice'] = 'アプリを更新しました。';
+            redirect($location);
+        }
+        if ($action === 'create_novel') {
+            $id = createNovel($db, $userId, text($_POST['title'] ?? null, 100, '小説名'));
+            redirect(novelUrl($id));
+        }
+        if ($action === 'settings') {
+            $location = '?settings=1';
+            $model = modelId($_POST['model'] ?? null, true);
+            $fallback = modelId($_POST['fallback'] ?? null, false);
+            $secret = text($_POST['api_key'] ?? null, 300, 'APIキー', false);
+            $encrypted = llmSettings($db, $userId)['api_key'];
+            if ($secret !== '') {
+                if (!preg_match('/\A[A-Za-z0-9_-]+\z/', $secret)) {
+                    throw new UserError('APIキーの形式が正しくありません。');
+                }
+                $encrypted = sealKey($secret, appKey($keyPath, true), $userId);
+            } elseif (($_POST['remove_key'] ?? '') === '1') {
+                $encrypted = '';
+            }
+            query($db, 'INSERT INTO llm_settings VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE
+                SET api_key = excluded.api_key, model = excluded.model, fallback = excluded.fallback',
+                [$userId, $encrypted, $model, $fallback]);
+            $_SESSION['notice'] = 'OpenRouterの設定を保存しました。';
+            redirect($location);
+        }
+
+        $current = novel($db, $userId, $novelId);
+        $location = novelUrl($novelId);
+        $blockId = number($_POST['block_id'] ?? null);
+        switch ($action) {
+            case 'novel_settings':
+                query($db, 'UPDATE novels SET title = ?, auto_apply = ? WHERE id = ? AND user_id = ?',
+                    [text($_POST['title'] ?? null, 100, '小説名'), ($_POST['auto_apply'] ?? '') === '1' ? 1 : 0, $novelId, $userId]);
+                break;
+            case 'delete_novel':
+                if (($_POST['confirm'] ?? '') !== '1') {
+                    throw new UserError('完全に削除するには確認欄にチェックしてください。');
+                }
+                query($db, 'DELETE FROM novels WHERE id = ? AND user_id = ?', [$novelId, $userId]);
+                $_SESSION['notice'] = '小説を削除しました。';
+                redirect();
+            case 'add_block':
+                $layer = $_POST['layer'] ?? null;
+                if (!is_string($layer) || !isset(LAYERS[$layer]) || $layer === 'world') {
+                    throw new UserError('追加先が正しくありません。');
+                }
+                $location = novelUrl($novelId, $layer);
+                [$title, $body] = submittedBlock();
+                addBlock($db, $novelId, $layer, $title, $body);
+                break;
+            case 'save_block':
+                $location = novelUrl($novelId, 'block-' . $blockId);
+                block($db, $novelId, $blockId);
+                [$title, $body] = submittedBlock();
+                query($db, 'UPDATE blocks SET title = ?, body = ? WHERE novel_id = ? AND id = ?', [$title, $body, $novelId, $blockId]);
+                break;
+            case 'delete_block':
+                $item = block($db, $novelId, $blockId);
+                $location = novelUrl($novelId, $item['layer']);
+                if ($item['layer'] === 'world' || ($_POST['confirm'] ?? '') !== '1') {
+                    throw new UserError('削除できないか、確認欄にチェックがありません。');
+                }
+                query($db, 'DELETE FROM blocks WHERE novel_id = ? AND id = ?', [$novelId, $blockId]);
+                break;
+            case 'move_up':
+            case 'move_down':
+                $location = novelUrl($novelId, 'block-' . $blockId);
+                moveScene($db, $novelId, $blockId, $action === 'move_up');
+                redirect($location);
+            case 'apply':
+                $location = novelUrl($novelId, 'chat');
+                $id = number($_POST['proposal_id'] ?? null);
+                $edit = isset($_POST['title'], $_POST['body']) ? submittedBlock() : null;
+                atomic($db, static fn () => applyProposal($db, $novelId, $id, $edit));
+                $_SESSION['notice'] = '提案を反映しました。';
+                redirect($location);
+            case 'chat':
+                $targetId = number($_POST['target_id'] ?? null);
+                $location = novelUrl($novelId) . ($targetId ? '&assist=' . $targetId : '') . '#chat';
+                $message = text($_POST['message'] ?? null, 6000, 'メッセージ');
+                $settings = llmSettings($db, $userId);
+                if ($settings['api_key'] === '') {
+                    throw new UserError('設定ページでOpenRouter APIキーを登録してください。');
+                }
+                $secret = openKey($settings['api_key'], appKey($keyPath, false), $userId);
+                [$messages, $context] = chatContext($db, $current, $message, $targetId);
+                set_time_limit(55);
+                [$candidate, $result] = completeChat($messages, $settings['model'], $settings['fallback'], $secret);
+                $parsed = parseChat($result['choices'][0]['message']['content'], $context, $targetId);
+                saveChat($db, $userId, $novelId, $message, $parsed, $settings['model'], $candidate, $result);
+                redirect(novelUrl($novelId, 'chat'));
+            default:
+                throw new UserError('操作が見つかりません。');
+        }
+        $_SESSION['notice'] = '保存しました。';
+    } catch (UserError $error) {
+        $_SESSION['error'] = $error->getMessage();
+        if ($action === 'chat' && isset($message)) {
+            $_SESSION['chat_draft'] = [$novelId, $message];
+        }
+    } catch (Throwable $error) {
+        error_log('Storyteller operation failed: ' . $error::class);
+        $_SESSION['error'] = '保存または通信に失敗しました。入力を確認して再度お試しください。';
+        if ($action === 'chat' && isset($message)) {
+            $_SESSION['chat_draft'] = [$novelId, $message];
+        }
+    }
+    redirect($location);
+}
+
+$notice = $_SESSION['notice'] ?? '';
+$error = $_SESSION['error'] ?? '';
+$draft = $_SESSION['chat_draft'] ?? [0, ''];
+$chatError = '';
+unset($_SESSION['notice'], $_SESSION['error'], $_SESSION['chat_draft']);
+
+$current = null;
+$showSettings = $userId && isset($_GET['settings']);
+$novels = $userId ? query($db, 'SELECT id, title FROM novels WHERE user_id = ? ORDER BY id DESC', [$userId])->fetchAll() : [];
+$blocks = array_fill_keys(array_keys(LAYERS), []);
+$messages = $proposals = $usage = [];
+$target = null;
+$settings = [];
+$manuscript = '';
+$view = false;
+if ($userId && $showSettings) {
+    $settings = llmSettings($db, $userId);
+    $_SESSION['model_catalog'] ??= [];
+    $catalog = modelCatalog($_SESSION['model_catalog'], time());
+    $usage = query($db, 'SELECT * FROM llm_usage WHERE user_id = ? ORDER BY id DESC LIMIT 25', [$userId])->fetchAll();
+    $latest = null;
+    $updateError = '';
+    if ($production) {
+        $check = $_SESSION['update_status'] ?? [];
+        if (isset($_GET['check_update']) || ($check['until'] ?? 0) <= time()) {
+            try {
+                $check = ['latest' => latestCommit(), 'error' => '', 'until' => time() + 300];
+            } catch (UserError $failure) {
+                $check = ['latest' => null, 'error' => $failure->getMessage(), 'until' => time() + 60];
+            }
+            $_SESSION['update_status'] = $check;
+        }
+        $latest = $check['latest'];
+        $updateError = $check['error'];
+    }
+} elseif ($userId && $novels) {
+    try {
+        $id = array_key_exists('novel', $_GET) ? number($_GET['novel']) : (int) $novels[0]['id'];
+        $current = novel($db, $userId, $id);
+        if ($draft[0] === $id && !isset($_GET['export']) && !isset($_GET['manuscript'])) {
+            $chatError = $error;
+            $error = '';
+        }
+        if (isset($_GET['export']) || isset($_GET['manuscript'])) {
+            $manuscript = manuscript($db, $id);
+            if (isset($_GET['export'])) {
+                $filename = preg_replace('~[\p{Cc}\\\\/:*?"<>|]+~u', '_', $current['title']);
+                header('Content-Type: text/plain; charset=UTF-8');
+                header("Content-Disposition: attachment; filename=\"manuscript.txt\"; filename*=UTF-8''" . rawurlencode($filename . '.txt'));
+                exit($manuscript);
+            }
+            $view = true;
+        } else {
+            foreach (query($db, 'SELECT * FROM blocks WHERE novel_id = ? ORDER BY position, id', [$id])->fetchAll() as $item) {
+                $blocks[$item['layer']][] = $item;
+            }
+            $messages = array_reverse(query($db, 'SELECT * FROM messages WHERE novel_id = ? ORDER BY id DESC LIMIT 30', [$id])->fetchAll());
+            if ($messages) {
+                foreach (query($db, 'SELECT p.* FROM proposals p JOIN messages m ON m.id = p.message_id
+                    WHERE m.novel_id = ? AND p.message_id >= ? ORDER BY p.id', [$id, $messages[0]['id']])->fetchAll() as $proposal) {
+                    $proposals[$proposal['message_id']][] = $proposal;
+                }
+            }
+            if ($assistId = number($_GET['assist'] ?? null)) {
+                $target = block($db, $id, $assistId);
+            }
+        }
+    } catch (UserError $failure) {
+        http_response_code(404);
+        $error = $failure->getMessage();
+    }
+}
+
+require __DIR__ . '/view.php';
