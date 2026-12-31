@@ -34,6 +34,20 @@ rejects(fn () => login($db, 'admin', $password, '127.0.0.1', 102), 'login rate l
 check(login($db, 'admin', $password, '127.0.0.1', 401) === 1, 'rate limit never resets');
 echo "PASS: authentication and rate limiting\n";
 
+$newPassword = ' replacement-password ';
+changePassword($db, 2, 'another-password', $newPassword, $newPassword);
+check(login($db, 'other', $newPassword, '10.0.0.1', 500) === 2, 'login rejected the changed password');
+rejects(fn () => login($db, 'other', 'another-password', '10.0.0.2', 500), 'old password still accepted after change');
+validatePassword(str_repeat('a', 8));
+validatePassword(str_repeat('a', 72));
+rejects(fn () => changePassword($db, 2, 'wrong-password', 'valid-new-password', 'valid-new-password'), 'wrong current password accepted');
+rejects(fn () => changePassword($db, 2, $newPassword, 'short', 'short'), 'password under 8 bytes accepted');
+rejects(fn () => changePassword($db, 2, $newPassword, 'valid-new-password', 'different-new-password'), 'mismatched password confirmation accepted');
+rejects(fn () => changePassword($db, 2, $newPassword, "nul\0password", "nul\0password"), 'password containing NUL accepted');
+rejects(fn () => changePassword($db, 2, $newPassword, str_repeat('a', 73), str_repeat('a', 73)), 'password over 72 bytes accepted');
+check(login($db, 'other', $newPassword, '10.0.0.1', 501) === 2, 'rejected password changes modified credentials');
+echo "PASS: password change validation and credential rotation\n";
+
 $id = createNovel($db, 1, '小説A');
 $other = createNovel($db, 2, '小説B');
 rejects(fn () => novel($db, 1, $other), 'novel accessible by other owner');

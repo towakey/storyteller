@@ -169,6 +169,26 @@ function login(PDO $db, string $username, string $password, string $address, int
     throw new UserError('ユーザー名またはパスワードが違います。');
 }
 
+function validatePassword(string $password): void
+{
+    if (strlen($password) < 8 || strlen($password) > 72 || str_contains($password, "\0")) {
+        throw new UserError('パスワードは8〜72バイトで入力してください。');
+    }
+}
+
+function changePassword(PDO $db, int $userId, string $currentPassword, string $newPassword, string $confirmPassword): void
+{
+    $user = query($db, 'SELECT password_hash FROM users WHERE id = ?', [$userId])->fetch();
+    if (!$user || strlen($currentPassword) > 72 || !password_verify($currentPassword, $user['password_hash'])) {
+        throw new UserError('現在のパスワードが正しくありません。');
+    }
+    validatePassword($newPassword);
+    if (!hash_equals($newPassword, $confirmPassword)) {
+        throw new UserError('新しいパスワードが確認入力と一致しません。');
+    }
+    query($db, 'UPDATE users SET password_hash = ? WHERE id = ?', [password_hash($newPassword, PASSWORD_DEFAULT), $userId]);
+}
+
 function createNovel(PDO $db, int $userId, string $title): int
 {
     return atomic($db, static function () use ($db, $userId, $title): int {

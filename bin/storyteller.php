@@ -38,9 +38,7 @@ try {
         throw new UserError('ユーザー名は英数字と _ . - のみ、1〜64文字です。');
     }
     $password = rtrim((string) fgets(STDIN, 256), "\r\n");
-    if (strlen($password) < 12 || strlen($password) > 72 || str_contains($password, "\0")) {
-        throw new UserError('パスワードは12〜72バイトで入力してください。');
-    }
+    validatePassword($password);
     if (query($db, 'SELECT 1 FROM users WHERE username = ?', [$username])->fetchColumn()) {
         throw new UserError('このユーザー名はすでに登録されています。');
     }

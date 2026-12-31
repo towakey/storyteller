@@ -100,6 +100,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $id = createNovel($db, $userId, text($_POST['title'] ?? null, 100, '小説名'));
             redirect(novelUrl($id));
         }
+        if ($action === 'change_password') {
+            $location = '?settings=1';
+            $currentPassword = $_POST['current_password'] ?? '';
+            $newPassword = $_POST['new_password'] ?? '';
+            $confirmPassword = $_POST['new_password_confirm'] ?? '';
+            changePassword($db, $userId,
+                is_string($currentPassword) ? $currentPassword : '',
+                is_string($newPassword) ? $newPassword : '',
+                is_string($confirmPassword) ? $confirmPassword : '');
+            $_SESSION['notice'] = 'パスワードを変更しました。';
+            redirect($location);
+        }
         if ($action === 'settings') {
             $location = '?settings=1';
             $model = modelId($_POST['model'] ?? null, true);

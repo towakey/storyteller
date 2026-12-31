@@ -186,6 +186,17 @@ function pointCaption(array $point): string
                         <div><button>設定を保存</button></div>
                     </form>
                 </section>
+                <section class="panel" id="password-settings">
+                    <h2>パスワード変更</h2>
+                    <p class="muted">新しいパスワードは8〜72バイトで入力してください。確認のため2回入力します。</p>
+                    <form method="post" class="stack">
+                        <?php fields('change_password'); ?>
+                        <label>現在のパスワード<input type="password" name="current_password" autocomplete="current-password" maxlength="72" required></label>
+                        <label>新しいパスワード<input type="password" name="new_password" autocomplete="new-password" maxlength="72" required></label>
+                        <label>新しいパスワード（確認）<input type="password" name="new_password_confirm" autocomplete="new-password" maxlength="72" required></label>
+                        <div><button>パスワードを変更</button></div>
+                    </form>
+                </section>
                 <section class="panel">
                     <h2>利用履歴 <span class="muted small">最新25件・UTC</span></h2>
                     <?php if (!$usage): ?>

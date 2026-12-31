@@ -14,7 +14,7 @@ PHP 8.2以上と `pdo_sqlite`、`curl`、`openssl`、`mbstring` が必要です�
 プロジェクトのルートで、Git Bashから管理者を初期登録します。パスワードはシェル履歴やプロセス引数に渡さないでください。
 
 ```bash
-read -rsp '管理者パスワード（12–72バイト）: ' ADMIN_PASSWORD; printf '\n'
+read -rsp '管理者パスワード（8–72バイト）: ' ADMIN_PASSWORD; printf '\n'
 printf '%s\n' "$ADMIN_PASSWORD" | /c/xampp/php/php.exe bin/storyteller.php create-admin admin
 unset ADMIN_PASSWORD
 /c/xampp/php/php.exe -S 127.0.0.1:8080 -t public
