@@ -70,7 +70,7 @@ check(sealKey('sk-or-v1-dummy', $key, 1) !== $wrapped, 'fresh key encryption mus
 rejects(fn () => openKey($wrapped, $key, 2), 'cross-user encrypted key accepted');
 echo "PASS: OpenRouter key encryption and user binding\n";
 
-[$outbound, $context, $contextPoints] = chatContext($db, novel($db, 1, $id), '次の描写を提案して', 0);
+[$outbound, $context, $contextPoints] = chatContext($db, novel($db, 1, $id), '次の描写を提案して', ['mode' => 'none']);
 check(!str_contains(json_encode($outbound, JSON_UNESCAPED_UNICODE), '別の小説。'), 'cross-novel context sent');
 $generated = [
     'reply' => '提案があります。',
@@ -98,9 +98,9 @@ $rejectRequest = static function () use (&$noFallback): array {
 };
 rejects(fn () => completeChat($outbound, 'provider/primary', 'provider/backup', 'dummy', $rejectRequest), 'authentication errors must fail');
 check($noFallback === 1, 'authentication error incorrectly triggers fallback');
-check(parseChat('ただの返答', $context, 0, $contextPoints) === ['ただの返答', []], 'plain-text reply should not produce changes');
-check(parseChat($result['choices'][0]['message']['content'], $context, $sceneId, $contextPoints)[1] === [], 'targeted request can mutate outside target');
-$parsed = parseChat($result['choices'][0]['message']['content'], $context, 0, $contextPoints);
+check(parseChat('ただの返答', $context, ['mode' => 'none'], $contextPoints) === ['ただの返答', []], 'plain-text reply should not produce changes');
+check(count(parseChat($result['choices'][0]['message']['content'], $context, ['mode' => 'block', 'id' => $sceneId], $contextPoints)[1]) === 2, 'block-targeted request must still allow related proposals');
+$parsed = parseChat($result['choices'][0]['message']['content'], $context, ['mode' => 'none'], $contextPoints);
 check(count($parsed[1]) === 2, 'proposal validation discarded valid proposals or accepted invalid ones');
 saveChat($db, 1, $id, '次の描写を提案して', $parsed, 'provider/primary', $candidate, $result);
 check(manuscript($db, $id) === "雨が降った。\n\n朝になった。", 'manual mode unexpectedly changed manuscript');
@@ -134,15 +134,33 @@ rejects(fn () => saveBlock($db, $id, $sceneId, $foreignPoint, '描写', '変更'
 saveBlock($db, $id, $sceneId, $laterPoint, '雨', 'また雨が降った。');
 check(str_starts_with(manuscript($db, $id), "あれから3年。\n\nまた雨が降った。"), 'moved scene was not appended inside its destination');
 
-[$outbound, $context, $contextPoints] = chatContext($db, novel($db, 1, $id), '時点を指定して設定を追加', 0);
+[$outbound, $context, $contextPoints] = chatContext($db, novel($db, 1, $id), '時点を指定して設定を追加', ['mode' => 'none']);
 check(array_key_first($contextPoints) === $laterPoint && array_key_last($contextPoints) === $firstPoint, 'AI context points are not chronological');
 $placement = parseChat(json_encode(['reply' => '世界設定を整理しました', 'proposals' => [
     ['layer' => 'world', 'block_id' => null, 'point_id' => $laterPoint, 'title' => '3年後の世界', 'body' => '季節が変わった。'],
     ['layer' => 'scene', 'block_id' => null, 'point_id' => $foreignPoint, 'title' => '却下', 'body' => '別の小説の時点'],
-]], JSON_THROW_ON_ERROR), $context, 0, $contextPoints);
+]], JSON_THROW_ON_ERROR), $context, ['mode' => 'none'], $contextPoints);
 check(count($placement[1]) === 1, 'AI proposal did not validate its destination point');
 saveChat($db, 1, $id, '時点を指定して設定を追加', $placement, 'provider/primary', $candidate, $result);
 check(query($db, "SELECT point_id FROM blocks WHERE title = '3年後の世界'")->fetchColumn() === $laterPoint, 'AI proposal was not applied to its selected lane and point');
+$newOnly = parseChat(json_encode(['reply' => 'r', 'proposals' => [
+    ['layer' => 'scene', 'block_id' => null, 'title' => '新規シーン', 'body' => '書いた。'],
+    ['layer' => 'world', 'block_id' => $world['id'], 'title' => '更新は却下', 'body' => 'ダメ'],
+]], JSON_THROW_ON_ERROR), $context, ['mode' => 'new', 'layer' => null, 'point_id' => null], $contextPoints);
+check(count($newOnly[1]) === 1 && $newOnly[1][0][1] === null, 'new-node target must reject updates to existing blocks');
+$laneOnly = parseChat(json_encode(['reply' => 'r', 'proposals' => [
+    ['layer' => 'scene', 'block_id' => null, 'title' => '描写', 'body' => '許可'],
+    ['layer' => 'world', 'block_id' => null, 'title' => '世界は却下', 'body' => 'ダメ'],
+]], JSON_THROW_ON_ERROR), $context, ['mode' => 'new', 'layer' => 'scene', 'point_id' => null], $contextPoints);
+check(count($laneOnly[1]) === 1 && $laneOnly[1][0][0] === 'scene', 'lane constraint must reject other lanes');
+$pointOnly = parseChat(json_encode(['reply' => 'r', 'proposals' => [
+    ['layer' => 'scene', 'block_id' => null, 'title' => 'A', 'body' => 'a'],
+    ['layer' => 'scene', 'block_id' => null, 'point_id' => $laterPoint, 'title' => 'B', 'body' => 'b'],
+]], JSON_THROW_ON_ERROR), $context, ['mode' => 'new', 'layer' => null, 'point_id' => $firstPoint], $contextPoints);
+check(count($pointOnly[1]) === 1 && $pointOnly[1][0][5] === $firstPoint, 'point constraint must reject other points and default to the target point');
+rejects(fn () => chatTargetSpec($db, $id, 'new', null, $foreignPoint), 'cross-novel point accepted as new-node target');
+check(chatTargetSpec($db, $id, 'new', 'scene', null) === ['mode' => 'new', 'layer' => 'scene', 'point_id' => null], 'unconstrained new-node target rejected');
+check(chatTargetSpec($db, $id, (string) $world['id'], null, null) === ['mode' => 'block', 'id' => (int) $world['id']], 'existing node target rejected');
 query($db, 'DELETE FROM novels WHERE id = ?', [$id]);
 check(!timelinePoints($db, $id) && !query($db, 'SELECT id FROM blocks WHERE novel_id = ?', [$id])->fetchColumn(), 'novel deletion must cascade to timeline data');
 echo "PASS: timeline point ownership, node movement, manuscript chronology and AI placement\n";

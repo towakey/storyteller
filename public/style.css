@@ -135,8 +135,7 @@ details > form, .project-settings > details, .proposal > div { margin-top: .65re
 .proposal { padding: .55rem; margin-top: .55rem; border: 1px solid var(--line); border-radius: .5rem; background: #fafbf7; }
 .proposal > form, .proposal .edit-proposal { margin-top: .5rem; }
 .composer { padding-top: .65rem; border-top: 1px solid var(--line); }
-.target { font-size: .8rem; overflow-wrap: anywhere; }
-.target a { margin-left: .45rem; }
+.chat-new-target:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: 0 .65rem; }
 .settings { max-width: 42rem; }
 .model-picker { min-width: 0; margin: 0; padding: .7rem; border: 1px solid var(--line); border-radius: .55rem; }
 .model-picker legend { padding: 0 .25rem; font-weight: 650; }

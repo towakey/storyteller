@@ -37,6 +37,19 @@ function nodeUrl(int $novelId, int $blockId): string
     return novelUrl($novelId) . '&edit=' . $blockId . '#node-editor';
 }
 
+function chatTargetQuery(array $target): string
+{
+    if ($target['mode'] === 'block') {
+        return '&assist=' . $target['id'];
+    }
+    if ($target['mode'] === 'new') {
+        return '&assist=new'
+            . (($target['layer'] ?? null) !== null ? '&new_layer=' . $target['layer'] : '')
+            . (($target['point_id'] ?? null) !== null ? '&new_point=' . $target['point_id'] : '');
+    }
+    return '';
+}
+
 function submittedBlock(): array
 {
     return [text($_POST['title'] ?? null, 100, '見出し'), text($_POST['body'] ?? null, 12000, '内容', false)];
@@ -282,25 +295,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 break;
             case 'apply':
-                $location = novelUrl($novelId, 'chat');
+                try {
+                    $location = novelUrl($novelId) . chatTargetQuery(chatTargetSpec($db, $novelId, $_POST['target'] ?? '', $_POST['new_layer'] ?? null, $_POST['new_point'] ?? null)) . '#chat';
+                } catch (UserError) {
+                    $location = novelUrl($novelId, 'chat');
+                }
                 $id = number($_POST['proposal_id'] ?? null);
                 $edit = isset($_POST['title'], $_POST['body']) ? submittedBlock() : null;
                 atomic($db, static fn () => applyProposal($db, $novelId, $id, $edit));
                 $_SESSION['notice'] = '提案を反映しました。';
                 redirect($location);
             case 'chat':
-                $targetId = number($_POST['target_id'] ?? null);
-                $location = novelUrl($novelId) . ($targetId ? '&assist=' . $targetId : '') . '#chat';
+                $target = chatTargetSpec($db, $novelId, $_POST['target'] ?? '', $_POST['new_layer'] ?? null, $_POST['new_point'] ?? null);
+                $location = novelUrl($novelId) . chatTargetQuery($target) . '#chat';
                 $message = text($_POST['message'] ?? null, 6000, 'メッセージ');
                 $settings = llmSettings($db, $userId);
                 if ($settings['api_key'] === '') {
                     throw new UserError('設定ページでOpenRouter APIキーを登録してください。');
                 }
                 $secret = openKey($settings['api_key'], appKey($keyPath, false), $userId);
-                [$messages, $context, $contextPoints] = chatContext($db, $current, $message, $targetId);
+                [$messages, $context, $contextPoints] = chatContext($db, $current, $message, $target);
                 set_time_limit(55);
                 [$candidate, $result] = completeChat($messages, $settings['model'], $settings['fallback'], $secret);
-                $parsed = parseChat($result['choices'][0]['message']['content'], $context, $targetId, $contextPoints);
+                $parsed = parseChat($result['choices'][0]['message']['content'], $context, $target, $contextPoints);
                 saveChat($db, $userId, $novelId, $message, $parsed, $settings['model'], $candidate, $result);
                 redirect($location);
             default:
@@ -348,7 +365,7 @@ $novels = $userId ? query($db, 'SELECT id, title FROM novels WHERE user_id = ? O
 $points = $cells = [];
 $selected = $slot = null;
 $messages = $proposals = $usage = [];
-$target = null;
+$chatTarget = ['mode' => 'none'];
 $settings = [];
 $manuscript = '';
 $view = false;
@@ -402,9 +419,10 @@ if ($userId && $showSettings) {
                     $proposals[$proposal['message_id']][] = $proposal;
                 }
             }
-            if ($assistId = number($_GET['assist'] ?? null)) {
-                $target = block($db, $id, $assistId);
+            if (isset($_GET['assist'])) {
+                $chatTarget = chatTargetSpec($db, $id, $_GET['assist'], $_GET['new_layer'] ?? null, $_GET['new_point'] ?? null);
             }
+            $assistId = $chatTarget['mode'] === 'block' ? $chatTarget['id'] : 0;
             if ($editId = number($_GET['edit'] ?? $assistId)) {
                 $selected = block($db, $id, $editId);
             } elseif (isset($_GET['point'])) {

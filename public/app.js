@@ -1,6 +1,16 @@
 const log = document.querySelector('.chat-log');
 if (log) log.scrollTop = log.scrollHeight;
 
+const chatTargetSelect = document.querySelector('[data-chat-target]');
+const chatNewTarget = document.querySelector('[data-chat-new-target]');
+if (chatTargetSelect && chatNewTarget) {
+    const syncNewTarget = () => {
+        chatNewTarget.hidden = chatTargetSelect.value !== 'new';
+    };
+    chatTargetSelect.addEventListener('change', syncNewTarget);
+    syncNewTarget();
+}
+
 const timeline = document.querySelector('.timeline-scroll');
 const activeCell = timeline?.querySelector('.node[aria-current]')?.closest('td');
 if (activeCell) {

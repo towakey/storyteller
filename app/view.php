@@ -25,6 +25,17 @@ function editor(string $title, string $body, bool $scene): void
     <?php
 }
 
+function targetFields(array $chatTarget): void
+{
+    if ($chatTarget['mode'] === 'block'): ?>
+    <input type="hidden" name="target" value="<?= $chatTarget['id'] ?>">
+    <?php elseif ($chatTarget['mode'] === 'new'): ?>
+    <input type="hidden" name="target" value="new">
+    <?php if (($chatTarget['layer'] ?? null) !== null): ?><input type="hidden" name="new_layer" value="<?= h($chatTarget['layer']) ?>"><?php endif; ?>
+    <?php if (($chatTarget['point_id'] ?? null) !== null): ?><input type="hidden" name="new_point" value="<?= $chatTarget['point_id'] ?>"><?php endif; ?>
+    <?php endif;
+}
+
 function modelSelect(array $models, string $field, string $selected, string $label, bool $optional = false): void
 {
     ?>
@@ -418,12 +429,12 @@ if (!defined('STORYTELLER_VIEW_FUNCTIONS_ONLY')):
                             <div class="flow-text"><?= h($proposal['body']) ?></div>
                             <?php if ($proposal['applied_at'] === null): ?>
                             <form method="post">
-                                <?php fields('apply', $id); ?><input type="hidden" name="proposal_id" value="<?= $proposal['id'] ?>">
+                                <?php fields('apply', $id); ?><input type="hidden" name="proposal_id" value="<?= $proposal['id'] ?>"><?php targetFields($chatTarget); ?>
                                 <button class="compact"><?= $proposal['block_id'] === null ? '新規項目として反映' : '既存項目に反映' ?></button>
                             </form>
                             <details class="edit-proposal"><summary>編集して反映</summary>
                                 <form method="post" class="stack">
-                                    <?php fields('apply', $id); ?><input type="hidden" name="proposal_id" value="<?= $proposal['id'] ?>">
+                                    <?php fields('apply', $id); ?><input type="hidden" name="proposal_id" value="<?= $proposal['id'] ?>"><?php targetFields($chatTarget); ?>
                                     <?php editor($proposal['title'], $proposal['body'], $proposal['layer'] === 'scene'); ?>
                                     <div><button class="compact">編集内容で反映</button></div>
                                 </form>
@@ -437,11 +448,52 @@ if (!defined('STORYTELLER_VIEW_FUNCTIONS_ONLY')):
             <form method="post" class="stack composer">
                 <?php fields('chat', $id); ?>
                 <?php if ($chatError): ?><p class="alert error" role="alert"><?= h($chatError) ?></p><?php endif; ?>
-                <?php if ($target): ?>
-                    <input type="hidden" name="target_id" value="<?= $target['id'] ?>">
-                    <div class="target">執筆補助: <?= h($target['title']) ?> <a href="<?= h(novelUrl($id) . '&edit=' . $target['id'] . '#chat') ?>">解除</a></div>
-                <?php endif; ?>
-                <label>メッセージ<textarea name="message" rows="3" maxlength="6000" placeholder="<?= $target ? '例: 五感を使った描写に推敲して' : '例: この世界の魔法にはどんな制限がある？' ?>" required><?= "\n" . h($draft[0] === $id ? $draft[1] : '') ?></textarea></label>
+                <label>対象ノード（任意）
+                    <select name="target" data-chat-target>
+                        <option value="">指定なし（自由に相談）</option>
+                        <option value="new"<?= $chatTarget['mode'] === 'new' ? ' selected' : '' ?>>＋ 新規ノードを作成</option>
+                        <?php foreach (LAYERS as $layerKey => $layerLabel): ?>
+                            <?php
+                            $layerNodes = [];
+                            foreach ($points as $pointId => $point) {
+                                foreach ($cells[$layerKey][$pointId] ?? [] as $item) {
+                                    $layerNodes[] = [$item, $point];
+                                }
+                            }
+                            if (!$layerNodes) {
+                                continue;
+                            }
+                            ?>
+                            <optgroup label="<?= h($layerLabel) ?>">
+                                <?php foreach ($layerNodes as [$item, $point]): ?>
+                                    <option value="<?= $item['id'] ?>"<?= $chatTarget['mode'] === 'block' && $chatTarget['id'] === $item['id'] ? ' selected' : '' ?>><?= h($item['title']) ?>（<?= h(pointCaption($point)) ?>）</option>
+                                <?php endforeach; ?>
+                            </optgroup>
+                        <?php endforeach; ?>
+                    </select>
+                </label>
+                <div class="chat-new-target" data-chat-new-target>
+                    <label>レーン<select name="new_layer">
+                        <option value="">AIに任せる</option>
+                        <?php foreach (LAYERS as $layerKey => $layerLabel): ?>
+                            <option value="<?= $layerKey ?>"<?= ($chatTarget['layer'] ?? null) === $layerKey ? ' selected' : '' ?>><?= h($layerLabel) ?></option>
+                        <?php endforeach; ?>
+                    </select></label>
+                    <label>配置先の時点<select name="new_point">
+                        <option value="">AIに任せる</option>
+                        <?php foreach ($points as $pointId => $point): ?>
+                            <option value="<?= $pointId ?>"<?= ($chatTarget['point_id'] ?? null) === $pointId ? ' selected' : '' ?>><?= h(pointCaption($point)) ?></option>
+                        <?php endforeach; ?>
+                    </select></label>
+                </div>
+                <?php
+                $placeholder = match ($chatTarget['mode']) {
+                    'block' => '例: 五感を使った描写に推敲して',
+                    'new' => '例: この時点で起きる出来事を書いて',
+                    default => '例: この世界の魔法にはどんな制限がある？',
+                };
+                ?>
+                <label>メッセージ<textarea name="message" rows="3" maxlength="6000" placeholder="<?= h($placeholder) ?>" required><?= "\n" . h($draft[0] === $id ? $draft[1] : '') ?></textarea></label>
                 <button>送信する →</button>
             </form>
         </aside>
