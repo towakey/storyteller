@@ -12,6 +12,141 @@ if (activeCell) {
     }
 }
 
+const replaceFragment = (selector, html) => {
+    const current = document.querySelector(selector);
+    if (!current || typeof html !== 'string') return false;
+    const template = document.createElement('template');
+    template.innerHTML = html.trim();
+    const incoming = template.content.querySelector(selector);
+    if (!incoming) return false;
+    current.replaceWith(incoming);
+    return true;
+};
+
+const applyTimelineFragments = data => {
+    const viewport = document.querySelector('.timeline-scroll');
+    const scrollLeft = viewport ? viewport.scrollLeft : 0;
+    const scrollTop = viewport ? viewport.scrollTop : 0;
+    const replaced = replaceFragment('#timeline', data.timeline) && replaceFragment('#node-editor', data.editor);
+    const replacement = document.querySelector('.timeline-scroll');
+    if (replacement) {
+        replacement.scrollLeft = scrollLeft;
+        replacement.scrollTop = scrollTop;
+    }
+    return replaced;
+};
+
+globalThis.StorytellerTimeline = { replaceFragment, applyTimelineFragments };
+
+(() => {
+    if (!document.querySelector('#timeline') || !document.querySelector('#node-editor')
+        || typeof fetch !== 'function' || typeof FormData !== 'function' || !document.addEventListener) {
+        return;
+    }
+
+    let requestSerial = 0;
+    let statusTimer;
+
+    const showStatus = (message, isError = false) => {
+        const status = document.querySelector('#node-editor [data-partial-status]');
+        if (!status || !message) return;
+        clearTimeout(statusTimer);
+        status.textContent = message;
+        status.classList.toggle('error', isError);
+        status.hidden = false;
+        if (!isError) {
+            statusTimer = setTimeout(() => {
+                const current = document.querySelector('#node-editor [data-partial-status]');
+                if (current) current.hidden = true;
+            }, 3500);
+        }
+    };
+
+    const showError = error => {
+        const message = error instanceof TypeError
+            ? '通信に失敗しました。接続を確認して再度お試しください。'
+            : (error && error.message) || '操作に失敗しました。';
+        showStatus(message, true);
+    };
+
+    const readResponse = async response => {
+        const data = await response.json().catch(() => null);
+        if (!data || typeof data !== 'object') {
+            throw new Error('サーバー応答を読み取れませんでした。');
+        }
+        if (!response.ok || data.ok !== true) {
+            throw new Error(typeof data.error === 'string' && data.error !== '' ? data.error : '操作に失敗しました。');
+        }
+        return data;
+    };
+
+    const requestPartial = async (url, options = {}) => {
+        const headers = Object.assign({}, options.headers, {
+            'X-Requested-With': 'XMLHttpRequest',
+            'Accept': 'application/json'
+        });
+        const response = await fetch(url, Object.assign({}, options, {
+            credentials: 'same-origin',
+            headers
+        }));
+        return readResponse(response);
+    };
+
+    const applyResponse = data => {
+        if (!applyTimelineFragments(data)) {
+            throw new Error('画面の一部を更新できませんでした。');
+        }
+        if (typeof data.url === 'string' && data.url !== '' && window.history && typeof window.history.replaceState === 'function') {
+            window.history.replaceState(null, '', data.url);
+        }
+        showStatus(typeof data.message === 'string' ? data.message : '');
+    };
+
+    document.addEventListener('click', event => {
+        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        const link = event.target instanceof Element ? event.target.closest('.timeline-table a.node') : null;
+        if (!link) return;
+        event.preventDefault();
+        const requestId = ++requestSerial;
+        link.setAttribute('aria-busy', 'true');
+        requestPartial(link.href).then(data => {
+            if (requestId !== requestSerial) return;
+            applyResponse(data);
+            document.querySelector('#node-editor')?.scrollIntoView({ block: 'start', inline: 'nearest' });
+        }).catch(error => {
+            if (requestId === requestSerial) showError(error);
+        }).finally(() => {
+            link.removeAttribute('aria-busy');
+        });
+    });
+
+    document.addEventListener('submit', event => {
+        const form = event.target;
+        if (!(form instanceof HTMLFormElement) || !form.closest('#timeline, #node-editor')) return;
+        event.preventDefault();
+        const submitter = event.submitter;
+        const body = new FormData(form);
+        if (submitter && submitter.name) body.append(submitter.name, submitter.value);
+        const requestId = ++requestSerial;
+        if (submitter) {
+            submitter.disabled = true;
+            submitter.setAttribute('aria-busy', 'true');
+        }
+        // shortcut: フォーム内の name="action" が form.action を隠すため属性から取得する
+        requestPartial(form.getAttribute('action') || window.location.href, { method: 'POST', body }).then(data => {
+            if (requestId !== requestSerial) return;
+            applyResponse(data);
+        }).catch(error => {
+            if (requestId === requestSerial) showError(error);
+        }).finally(() => {
+            if (submitter && submitter.isConnected) {
+                submitter.disabled = false;
+                submitter.removeAttribute('aria-busy');
+            }
+        });
+    });
+})();
+
 const picker = document.querySelector('[data-model-picker]');
 if (picker) {
     const filters = picker.querySelector('[data-model-filters]');

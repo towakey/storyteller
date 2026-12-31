@@ -63,3 +63,5 @@ assert.deepEqual(ids(primary), ['zed/free']);
 assert.deepEqual(ids(fallback), ['']);
 assert.match(count.textContent, /一致するモデルがありません/);
 console.log('PASS: provider and price sorting, free-word filters, selection preserved and no results');
+
+require('./timeline-partial.cjs');

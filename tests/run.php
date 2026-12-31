@@ -168,3 +168,5 @@ $stale = modelCatalog($cache, 3700, $requestCatalog);
 check($stale['stale'] && $stale['models'] === $catalog['models'], 'catalog outage should preserve previous results');
 check(modelCatalog($cache, 3701, $requestCatalog) === $stale && $catalogCalls === 2, 'catalog outage should use a short retry delay');
 echo "PASS: model catalog, price conversion and cache on outage\n";
+
+require __DIR__ . '/partial-http.php';

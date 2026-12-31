@@ -6,7 +6,7 @@ require __DIR__ . '/store.php';
 require __DIR__ . '/ai.php';
 require __DIR__ . '/update.php';
 
-header('Content-Security-Policy: default-src \'none\'; style-src \'self\'; script-src \'self\'; form-action \'self\'; base-uri \'none\'; frame-ancestors \'none\'');
+header('Content-Security-Policy: default-src \'none\'; style-src \'self\'; script-src \'self\'; connect-src \'self\'; form-action \'self\'; base-uri \'none\'; frame-ancestors \'none\'');
 header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: no-referrer');
 header('Cache-Control: no-store');
@@ -42,6 +42,68 @@ function submittedBlock(): array
     return [text($_POST['title'] ?? null, 100, '見出し'), text($_POST['body'] ?? null, 12000, '内容', false)];
 }
 
+function partialRequested(): bool
+{
+    $requestedWith = strtolower((string) ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? ''));
+    $accept = strtolower((string) ($_SERVER['HTTP_ACCEPT'] ?? ''));
+    return $requestedWith === 'xmlhttprequest' || str_contains($accept, 'application/json');
+}
+
+function sendJson(array $payload, int $status = 200): never
+{
+    http_response_code($status);
+    header('Content-Type: application/json; charset=UTF-8');
+    echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
+    exit;
+}
+
+function loadViewFunctions(): void
+{
+    if (!function_exists('captureFragment')) {
+        if (!defined('STORYTELLER_VIEW_FUNCTIONS_ONLY')) {
+            define('STORYTELLER_VIEW_FUNCTIONS_ONLY', true);
+        }
+        require __DIR__ . '/view.php';
+    }
+}
+
+function captureTimelineFragments(int $id, array $points, array $cells, ?array $selected, ?array $slot): array
+{
+    loadViewFunctions();
+    return [
+        'timeline' => captureFragment(static fn () => renderTimeline($id, $points, $cells, $selected, $slot)),
+        'editor' => captureFragment(static fn () => renderNodeEditor($id, $points, $cells, $selected, $slot)),
+    ];
+}
+
+function timelineSnapshot(PDO $db, int $novelId, ?int $selectedId = null, ?array $slot = null): array
+{
+    $points = timelinePoints($db, $novelId);
+    $cells = [];
+    foreach (query($db, 'SELECT * FROM blocks WHERE novel_id = ? ORDER BY position, id', [$novelId])->fetchAll() as $item) {
+        $cells[$item['layer']][$item['point_id']][$item['id']] = $item;
+    }
+    $selected = $selectedId ? block($db, $novelId, $selectedId) : null;
+    if ($slot !== null && (!isset($points[$slot['point_id']]) || !isset(LAYERS[$slot['layer'] ?? '']))) {
+        throw new UserError('追加先の時点またはレーンが見つかりません。');
+    }
+    return captureTimelineFragments($novelId, $points, $cells, $selected, $slot);
+}
+
+function timelinePartialAction(string $action): bool
+{
+    return in_array($action, ['add_point', 'rename_point', 'move_point', 'add_block', 'save_block', 'delete_block', 'move_up', 'move_down'], true);
+}
+
+function partialErrorStatus(UserError $error): int
+{
+    $message = $error->getMessage();
+    if ($message === '先にログインしてください。') {
+        return 403;
+    }
+    return str_contains($message, '見つかりません') ? 404 : 400;
+}
+
 try {
     $db = database($root . '/storage/storyteller.sqlite');
 } catch (Throwable $error) {
@@ -59,9 +121,13 @@ if ($userId && !query($db, 'SELECT id FROM users WHERE id = ?', [$userId])->fetc
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $token = $_POST['csrf'] ?? null;
     if (!is_string($token) || !hash_equals($_SESSION['csrf'], $token)) {
+        if (partialRequested()) {
+            sendJson(['ok' => false, 'error' => 'フォームの有効期限切れです。ページを開き直してください。'], 403);
+        }
         http_response_code(403);
         exit('フォームの有効期限切れです。ページを開き直してください。');
     }
+    $partial = partialRequested();
     $action = $_POST['action'] ?? '';
     $novelId = number($_POST['novel_id'] ?? null);
     $location = './';
@@ -135,6 +201,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $current = novel($db, $userId, $novelId);
         $location = novelUrl($novelId);
+        $partialUrl = $location;
+        $partialSelectedId = null;
         $blockId = number($_POST['block_id'] ?? null);
         $pointId = number($_POST['point_id'] ?? null);
         switch ($action) {
@@ -152,21 +220,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'add_point':
                 $pointId = addPoint($db, $novelId, text($_POST['label'] ?? '', 80, '時間ラベル', false));
                 $location = novelUrl($novelId, 'point-' . $pointId);
+                $partialUrl = $location;
                 break;
             case 'rename_point':
                 $location = novelUrl($novelId, 'point-' . $pointId);
+                $partialUrl = $location;
                 timelinePoint($db, $novelId, $pointId);
                 query($db, 'UPDATE timeline_points SET label = ? WHERE novel_id = ? AND id = ?',
                     [text($_POST['label'] ?? '', 80, '時間ラベル', false), $novelId, $pointId]);
                 break;
             case 'move_point':
                 $location = novelUrl($novelId, 'point-' . $pointId);
+                $partialUrl = $location;
                 $direction = $_POST['direction'] ?? '';
                 if (!in_array($direction, ['left', 'right'], true)) {
                     throw new UserError('移動方向が正しくありません。');
                 }
                 movePoint($db, $novelId, $pointId, $direction === 'left');
-                redirect($location);
+                if (!$partial) {
+                    redirect($location);
+                }
+                break;
             case 'add_block':
                 $layer = $_POST['layer'] ?? null;
                 if (!is_string($layer) || !isset(LAYERS[$layer])) {
@@ -176,9 +250,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 [$title, $body] = submittedBlock();
                 $blockId = addBlock($db, $novelId, $layer, $title, $body, isset($_POST['point_id']) ? $pointId : null);
                 $location = nodeUrl($novelId, $blockId);
+                $partialUrl = $location;
+                $partialSelectedId = $blockId;
                 break;
             case 'save_block':
                 $location = nodeUrl($novelId, $blockId);
+                $partialUrl = $location;
+                $partialSelectedId = $blockId;
                 [$title, $body] = submittedBlock();
                 $destination = isset($_POST['point_id']) ? $pointId : (int) block($db, $novelId, $blockId)['point_id'];
                 saveBlock($db, $novelId, $blockId, $destination, $title, $body);
@@ -190,13 +268,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     throw new UserError('削除の確認欄にチェックがありません。');
                 }
                 $location = novelUrl($novelId, 'point-' . $item['point_id']);
+                $partialUrl = $location;
                 query($db, 'DELETE FROM blocks WHERE novel_id = ? AND id = ?', [$novelId, $blockId]);
                 break;
             case 'move_up':
             case 'move_down':
                 $location = nodeUrl($novelId, $blockId);
+                $partialUrl = $location;
+                $partialSelectedId = $blockId;
                 moveScene($db, $novelId, $blockId, $action === 'move_up');
-                redirect($location);
+                if (!$partial) {
+                    redirect($location);
+                }
+                break;
             case 'apply':
                 $location = novelUrl($novelId, 'chat');
                 $id = number($_POST['proposal_id'] ?? null);
@@ -222,14 +306,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             default:
                 throw new UserError('操作が見つかりません。');
         }
+        if ($partial && timelinePartialAction($action)) {
+            sendJson(array_merge([
+                'ok' => true,
+                'message' => '保存しました。',
+                'url' => $partialUrl,
+                'selected' => $partialSelectedId,
+            ], timelineSnapshot($db, $novelId, $partialSelectedId)));
+        }
         $_SESSION['notice'] = '保存しました。';
     } catch (UserError $error) {
+        if ($partial) {
+            sendJson(['ok' => false, 'error' => $error->getMessage()], partialErrorStatus($error));
+        }
         $_SESSION['error'] = $error->getMessage();
         if ($action === 'chat' && isset($message)) {
             $_SESSION['chat_draft'] = [$novelId, $message];
         }
     } catch (Throwable $error) {
         error_log('Storyteller operation failed: ' . $error::class);
+        if ($partial) {
+            sendJson(['ok' => false, 'error' => '保存または通信に失敗しました。入力を確認して再度お試しください。'], 500);
+        }
         $_SESSION['error'] = '保存または通信に失敗しました。入力を確認して再度お試しください。';
         if ($action === 'chat' && isset($message)) {
             $_SESSION['chat_draft'] = [$novelId, $message];
@@ -319,9 +417,34 @@ if ($userId && $showSettings) {
             }
         }
     } catch (UserError $failure) {
+        if (partialRequested()) {
+            sendJson(['ok' => false, 'error' => $failure->getMessage()], 404);
+        }
         http_response_code(404);
         $error = $failure->getMessage();
     }
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && partialRequested()) {
+    if (!$userId) {
+        sendJson(['ok' => false, 'error' => '先にログインしてください。'], 403);
+    }
+    if (!$current || $showSettings || $view) {
+        sendJson(['ok' => false, 'error' => '編集対象が見つかりません。'], 404);
+    }
+    $id = (int) $current['id'];
+    $url = novelUrl($id);
+    if ($selected) {
+        $url = nodeUrl($id, (int) $selected['id']);
+    } elseif ($slot) {
+        $url = novelUrl($id) . '&point=' . $slot['point_id'] . '&layer=' . $slot['layer'] . '#node-editor';
+    }
+    sendJson(array_merge([
+        'ok' => true,
+        'message' => '',
+        'url' => $url,
+        'selected' => $selected ? (int) $selected['id'] : null,
+    ], captureTimelineFragments($id, $points, $cells, $selected, $slot)));
 }
 
 require __DIR__ . '/view.php';
