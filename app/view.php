@@ -51,10 +51,10 @@ function modelSelect(array $models, string $field, string $selected, string $lab
     <?php
 }
 
-$steps = ['world' => '世界の歴史、文化、法則といった物語の土台。',
-    'environment' => '舞台となる土地や暮らし、主人公を取り巻く環境。',
-    'character' => '人物の背景、目的、関係性と物語での現在地。',
-    'scene' => '本文にする描写を上から順番に並べます。連結時に見出しは含まれません。'];
+function pointCaption(array $point): string
+{
+    return '時点' . $point['position'] . ($point['label'] !== '' ? ' · ' . $point['label'] : '');
+}
 ?>
 <!doctype html>
 <html lang="ja">
@@ -90,8 +90,8 @@ $steps = ['world' => '世界の歴史、文化、法則といった物語の土�
             </form>
         </section>
     </main>
-<?php else: ?>
-<main class="layout">
+<?php else: $editingTimeline = $current && !$view && !$showSettings; ?>
+<main class="layout<?= $editingTimeline ? ' timeline-layout' : '' ?>">
     <aside class="library" aria-label="小説一覧">
         <p class="eyebrow">LIBRARY</p>
         <h2>小説一覧 <span class="count"><?= count($novels) ?></span></h2>
@@ -110,17 +110,16 @@ $steps = ['world' => '世界の歴史、文化、法則といった物語の土�
                 <button>作成する</button>
             </form>
         </details>
-        <?php if ($current && !$view): ?>
+        <?php if ($editingTimeline): ?>
         <nav class="outline" aria-label="編集箇所">
-            <p class="eyebrow">STORY LAYERS</p>
-            <?php $step = 0; foreach (LAYERS as $key => $label): ?>
-                <a href="#<?= $key ?>"><span>0<?= ++$step ?></span><?= h($label) ?></a>
-            <?php endforeach; ?>
+            <p class="eyebrow">WORKSPACE</p>
+            <a href="#timeline"><span>→</span>タイムライン</a>
+            <a href="#node-editor"><span>◇</span>ノードエディタ</a>
             <a href="#chat"><span>✦</span>AI チャット</a>
         </nav>
         <?php endif; ?>
     </aside>
-    <div class="workspace<?= $current && !$view ? ' split' : '' ?>">
+    <div class="workspace">
         <div class="workspace-main">
             <?php if ($error): ?><p class="alert error" role="alert"><?= h($error) ?></p><?php endif; ?>
             <?php if ($notice): ?><p class="alert" role="status"><?= h($notice) ?></p><?php endif; ?>
@@ -246,56 +245,110 @@ $steps = ['world' => '世界の歴史、文化、法則といった物語の土�
                         </details>
                     </details>
                 </div>
-                <?php $step = 0; foreach (LAYERS as $key => $label): ?>
-                <section class="panel layer" id="<?= $key ?>">
-                    <div class="layer-header">
-                        <span class="index">0<?= ++$step ?></span><div><h2><?= h($label) ?></h2><p class="muted"><?= h($steps[$key]) ?></p></div>
-                    </div>
-                    <?php if (!$blocks[$key]): ?><p class="empty">まだ項目がありません。下から追加できます。</p><?php endif; ?>
-                    <?php foreach ($blocks[$key] as $ordinal => $item): ?>
-                    <article class="block" id="block-<?= $item['id'] ?>">
-                        <div class="block-heading">
-                            <h3><?= $key === 'scene' ? ($ordinal + 1) . '. ' : '' ?><?= h($item['title']) ?></h3>
-                            <?php if ($key === 'scene'): ?>
-                                <a class="button secondary compact" href="<?= novelUrl($id) ?>&amp;assist=<?= $item['id'] ?>#chat">AI執筆補助</a>
-                            <?php endif; ?>
-                        </div>
-                        <form method="post" class="stack">
-                            <?php fields('save_block', $id, (int) $item['id']); editor($item['title'], $item['body'], $key === 'scene'); ?>
-                            <div><button class="secondary">保存</button></div>
-                        </form>
-                        <?php if ($key === 'scene'): ?>
-                        <div class="actions move">
-                            <form method="post"><?php fields('move_up', $id, (int) $item['id']); ?><button class="quiet compact"<?= $ordinal === 0 ? ' disabled' : '' ?>>↑ 上へ</button></form>
-                            <form method="post"><?php fields('move_down', $id, (int) $item['id']); ?><button class="quiet compact"<?= $ordinal === count($blocks[$key]) - 1 ? ' disabled' : '' ?>>↓ 下へ</button></form>
-                        </div>
-                        <?php endif; ?>
-                        <?php if ($key !== 'world'): ?>
-                        <details class="remove"><summary>項目を削除</summary>
-                            <form method="post" class="stack">
-                                <?php fields('delete_block', $id, (int) $item['id']); ?>
-                                <label class="check"><input type="checkbox" name="confirm" value="1" required> この項目を削除する</label>
-                                <div><button class="danger compact">削除</button></div>
-                            </form>
-                        </details>
-                        <?php endif; ?>
-                    </article>
-                    <?php endforeach; ?>
-                    <?php if ($key !== 'world'): ?>
-                    <details class="new-block">
-                        <summary>＋ <?= $key === 'scene' ? '描写ブロック' : h($label) ?>を追加</summary>
-                        <form method="post" class="stack">
-                            <?php fields('add_block', $id); ?><input type="hidden" name="layer" value="<?= $key ?>">
-                            <?php editor('', '', $key === 'scene'); ?>
-                            <div><button>追加する</button></div>
-                        </form>
-                    </details>
-                    <?php endif; ?>
-                </section>
-                <?php endforeach; ?>
             <?php endif; ?>
         </div>
-        <?php if ($current && !$view): ?>
+    </div>
+    <?php if ($editingTimeline): ?>
+    <section class="panel" id="timeline" aria-labelledby="timeline-title">
+                    <p class="eyebrow">STORY TIMELINE</p>
+                    <h2 id="timeline-title">タイムライン</h2>
+                    <p class="muted small">時間は左から右へ。各レーンの「＋」でノードを追加し、下のエディタで編集します。横スクロールで先の時点を表示できます。</p>
+                    <form method="post" class="point-create">
+                        <?php fields('add_point', $id); ?>
+                        <label>時間ラベル（任意）<input name="label" maxlength="80" placeholder="例：第1章 朝、3年後"></label>
+                        <button>＋ 時点を追加</button>
+                    </form>
+                    <div class="timeline-scroll" tabindex="0" role="region" aria-label="横スクロールできるタイムライン">
+                        <table class="timeline-table" aria-label="時点とレーン">
+                            <thead><tr>
+                                <th scope="col" class="lane-axis">時間軸 →</th>
+                                <?php foreach ($points as $pointId => $point): ?>
+                                <th scope="col" class="time-point" id="point-<?= $pointId ?>">
+                                    <span class="eyebrow">時点<?= $point['position'] ?></span>
+                                    <?php if ($point['label'] !== ''): ?><span class="point-label" title="<?= h($point['label']) ?>"><?= h($point['label']) ?></span><?php endif; ?>
+                                    <form method="post" class="actions point-move">
+                                        <?php fields('move_point', $id); ?><input type="hidden" name="point_id" value="<?= $pointId ?>">
+                                        <button class="quiet compact" name="direction" value="left" aria-label="<?= h(pointCaption($point) . 'を左へ移動') ?>"<?= $pointId === array_key_first($points) ? ' disabled' : '' ?>>←</button>
+                                        <button class="quiet compact" name="direction" value="right" aria-label="<?= h(pointCaption($point) . 'を右へ移動') ?>"<?= $pointId === array_key_last($points) ? ' disabled' : '' ?>>→</button>
+                                    </form>
+                                    <details class="point-edit"><summary>ラベルを編集</summary>
+                                        <form method="post" class="stack">
+                                            <?php fields('rename_point', $id); ?><input type="hidden" name="point_id" value="<?= $pointId ?>">
+                                            <label>時間ラベル<input name="label" maxlength="80" value="<?= h($point['label']) ?>"></label>
+                                            <button class="secondary compact">保存</button>
+                                        </form>
+                                    </details>
+                                </th>
+                                <?php endforeach; ?>
+                            </tr></thead>
+                            <tbody>
+                                <?php foreach (LAYERS as $layer => $label): ?>
+                                <tr class="lane-<?= $layer ?>">
+                                    <th scope="row" class="lane-axis"><span class="lane-dot" aria-hidden="true"></span><?= h($label) ?></th>
+                                    <?php foreach ($points as $pointId => $point): ?>
+                                    <td><div class="timeline-cell">
+                                        <?php foreach ($cells[$layer][$pointId] ?? [] as $item): ?>
+                                        <a class="node" href="<?= h(nodeUrl($id, (int) $item['id'])) ?>" title="<?= h($item['title']) ?>"<?= ($selected['id'] ?? null) === $item['id'] ? ' aria-current="true"' : '' ?>>
+                                            <span><?= h($item['title']) ?></span>
+                                        </a>
+                                        <?php endforeach; ?>
+                                        <a class="node node-add" href="<?= h(novelUrl($id) . '&point=' . $pointId . '&layer=' . $layer . '#node-editor') ?>"
+                                            aria-label="<?= h(pointCaption($point) . 'に' . $label . 'を追加') ?>"
+                                            <?= ($slot['point_id'] ?? null) === $pointId && $slot['layer'] === $layer ? 'aria-current="true"' : '' ?>>＋</a>
+                                    </div></td>
+                                    <?php endforeach; ?>
+                                </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+    </section>
+    <div class="split timeline-tools">
+                <section class="panel" id="node-editor" aria-labelledby="node-editor-title">
+                    <?php $active = $selected ?? $slot; ?>
+                    <div class="actions editor-heading">
+                        <h2 id="node-editor-title"><?= !$active ? 'ノードエディタ' : ($selected ? h($selected['title']) : 'ノードを追加') ?></h2>
+                        <?php if ($selected): ?>
+                            <a class="button secondary compact" href="<?= novelUrl($id) ?>&amp;assist=<?= $selected['id'] ?>#chat">AI執筆補助</a>
+                        <?php endif; ?>
+                    </div>
+                    <?php if (!$active): ?>
+                        <p class="muted">タイムラインのノードを選択するか、レーンの「＋」でノードを追加してください。</p>
+                    <?php else: ?>
+                        <p class="muted small"><?= h(LAYERS[$active['layer']]) ?> ・ <?= h(pointCaption($points[$active['point_id']])) ?></p>
+                        <form method="post" class="stack">
+                            <?php fields($selected ? 'save_block' : 'add_block', $id, $selected['id'] ?? null); ?>
+                            <?php if ($selected): ?>
+                                <label>配置先の時点<select name="point_id">
+                                    <?php foreach ($points as $pointId => $point): ?>
+                                        <option value="<?= $pointId ?>"<?= $selected['point_id'] === $pointId ? ' selected' : '' ?>><?= h(pointCaption($point)) ?></option>
+                                    <?php endforeach; ?>
+                                </select></label>
+                            <?php else: ?>
+                                <input type="hidden" name="point_id" value="<?= $slot['point_id'] ?>">
+                                <input type="hidden" name="layer" value="<?= h($slot['layer']) ?>">
+                            <?php endif; ?>
+                            <?php editor($selected['title'] ?? '', $selected['body'] ?? '', $active['layer'] === 'scene'); ?>
+                            <div><button><?= $selected ? 'ノードを保存' : 'ノードを追加' ?></button></div>
+                        </form>
+                        <?php if ($selected): ?>
+                            <?php if ($selected['layer'] === 'scene'): ?>
+                                <?php $cell = $cells['scene'][$selected['point_id']] ?? []; ?>
+                                <div class="actions node-order">
+                                    <form method="post"><?php fields('move_up', $id, (int) $selected['id']); ?><button class="secondary compact"<?= $selected['id'] === array_key_first($cell) ? ' disabled' : '' ?>>同じ時点で ↑ 前へ</button></form>
+                                    <form method="post"><?php fields('move_down', $id, (int) $selected['id']); ?><button class="secondary compact"<?= $selected['id'] === array_key_last($cell) ? ' disabled' : '' ?>>同じ時点で ↓ 後へ</button></form>
+                                </div>
+                            <?php endif; ?>
+                            <details class="remove"><summary>ノードを削除</summary>
+                                <form method="post" class="stack">
+                                    <?php fields('delete_block', $id, (int) $selected['id']); ?>
+                                    <label class="check"><input type="checkbox" name="confirm" value="1" required> このノードを削除する</label>
+                                    <div><button class="danger compact">削除</button></div>
+                                </form>
+                            </details>
+                        <?php endif; ?>
+                    <?php endif; ?>
+                </section>
         <aside class="panel chat" id="chat" aria-labelledby="chat-title">
             <div class="chat-header">
                 <div class="eyebrow">✦ WRITING PARTNER</div>
@@ -314,6 +367,13 @@ $steps = ['world' => '世界の歴史、文化、法則といった物語の土�
                         <details class="proposal"<?= $proposal['applied_at'] === null ? ' open' : '' ?>>
                             <summary><?= h(LAYERS[$proposal['layer']]) ?> · <?= h($proposal['title']) ?>
                                 <?= $proposal['applied_at'] === null ? '' : '（反映済み）' ?></summary>
+                            <?php
+                            $proposalPoint = $proposal['display_point'];
+                            if ($proposalPoint === null && $proposal['block_id'] === null) {
+                                $proposalPoint = $proposal['layer'] === 'scene' ? array_key_last($points) : array_key_first($points);
+                            }
+                            ?>
+                            <?php if (isset($points[$proposalPoint])): ?><p class="muted small"><?= h(pointCaption($points[$proposalPoint])) ?></p><?php endif; ?>
                             <div class="flow-text"><?= h($proposal['body']) ?></div>
                             <?php if ($proposal['applied_at'] === null): ?>
                             <form method="post">
@@ -338,14 +398,14 @@ $steps = ['world' => '世界の歴史、文化、法則といった物語の土�
                 <?php if ($chatError): ?><p class="alert error" role="alert"><?= h($chatError) ?></p><?php endif; ?>
                 <?php if ($target): ?>
                     <input type="hidden" name="target_id" value="<?= $target['id'] ?>">
-                    <div class="target">執筆補助: <?= h($target['title']) ?> <a href="<?= novelUrl($id, 'chat') ?>">解除</a></div>
+                    <div class="target">執筆補助: <?= h($target['title']) ?> <a href="<?= h(novelUrl($id) . '&edit=' . $target['id'] . '#chat') ?>">解除</a></div>
                 <?php endif; ?>
                 <label>メッセージ<textarea name="message" rows="3" maxlength="6000" placeholder="<?= $target ? '例: 五感を使った描写に推敲して' : '例: この世界の魔法にはどんな制限がある？' ?>" required><?= "\n" . h($draft[0] === $id ? $draft[1] : '') ?></textarea></label>
                 <button>送信する →</button>
             </form>
         </aside>
-        <?php endif; ?>
     </div>
+    <?php endif; ?>
 </main>
 <?php endif; ?>
 </body>

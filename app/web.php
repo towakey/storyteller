@@ -32,6 +32,11 @@ function novelUrl(int $id, string $anchor = ''): string
     return '?novel=' . $id . ($anchor !== '' ? '#' . $anchor : '');
 }
 
+function nodeUrl(int $novelId, int $blockId): string
+{
+    return novelUrl($novelId) . '&edit=' . $blockId . '#node-editor';
+}
+
 function submittedBlock(): array
 {
     return [text($_POST['title'] ?? null, 100, '見出し'), text($_POST['body'] ?? null, 12000, '内容', false)];
@@ -119,6 +124,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $current = novel($db, $userId, $novelId);
         $location = novelUrl($novelId);
         $blockId = number($_POST['block_id'] ?? null);
+        $pointId = number($_POST['point_id'] ?? null);
         switch ($action) {
             case 'novel_settings':
                 query($db, 'UPDATE novels SET title = ?, auto_apply = ? WHERE id = ? AND user_id = ?',
@@ -131,32 +137,52 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 query($db, 'DELETE FROM novels WHERE id = ? AND user_id = ?', [$novelId, $userId]);
                 $_SESSION['notice'] = '小説を削除しました。';
                 redirect();
+            case 'add_point':
+                $pointId = addPoint($db, $novelId, text($_POST['label'] ?? '', 80, '時間ラベル', false));
+                $location = novelUrl($novelId, 'point-' . $pointId);
+                break;
+            case 'rename_point':
+                $location = novelUrl($novelId, 'point-' . $pointId);
+                timelinePoint($db, $novelId, $pointId);
+                query($db, 'UPDATE timeline_points SET label = ? WHERE novel_id = ? AND id = ?',
+                    [text($_POST['label'] ?? '', 80, '時間ラベル', false), $novelId, $pointId]);
+                break;
+            case 'move_point':
+                $location = novelUrl($novelId, 'point-' . $pointId);
+                $direction = $_POST['direction'] ?? '';
+                if (!in_array($direction, ['left', 'right'], true)) {
+                    throw new UserError('移動方向が正しくありません。');
+                }
+                movePoint($db, $novelId, $pointId, $direction === 'left');
+                redirect($location);
             case 'add_block':
                 $layer = $_POST['layer'] ?? null;
-                if (!is_string($layer) || !isset(LAYERS[$layer]) || $layer === 'world') {
+                if (!is_string($layer) || !isset(LAYERS[$layer])) {
                     throw new UserError('追加先が正しくありません。');
                 }
-                $location = novelUrl($novelId, $layer);
+                $location = novelUrl($novelId) . '&point=' . $pointId . '&layer=' . $layer . '#node-editor';
                 [$title, $body] = submittedBlock();
-                addBlock($db, $novelId, $layer, $title, $body);
+                $blockId = addBlock($db, $novelId, $layer, $title, $body, isset($_POST['point_id']) ? $pointId : null);
+                $location = nodeUrl($novelId, $blockId);
                 break;
             case 'save_block':
-                $location = novelUrl($novelId, 'block-' . $blockId);
-                block($db, $novelId, $blockId);
+                $location = nodeUrl($novelId, $blockId);
                 [$title, $body] = submittedBlock();
-                query($db, 'UPDATE blocks SET title = ?, body = ? WHERE novel_id = ? AND id = ?', [$title, $body, $novelId, $blockId]);
+                $destination = isset($_POST['point_id']) ? $pointId : (int) block($db, $novelId, $blockId)['point_id'];
+                saveBlock($db, $novelId, $blockId, $destination, $title, $body);
                 break;
             case 'delete_block':
                 $item = block($db, $novelId, $blockId);
-                $location = novelUrl($novelId, $item['layer']);
-                if ($item['layer'] === 'world' || ($_POST['confirm'] ?? '') !== '1') {
-                    throw new UserError('削除できないか、確認欄にチェックがありません。');
+                if (($_POST['confirm'] ?? '') !== '1') {
+                    $location = nodeUrl($novelId, $blockId);
+                    throw new UserError('削除の確認欄にチェックがありません。');
                 }
+                $location = novelUrl($novelId, 'point-' . $item['point_id']);
                 query($db, 'DELETE FROM blocks WHERE novel_id = ? AND id = ?', [$novelId, $blockId]);
                 break;
             case 'move_up':
             case 'move_down':
-                $location = novelUrl($novelId, 'block-' . $blockId);
+                $location = nodeUrl($novelId, $blockId);
                 moveScene($db, $novelId, $blockId, $action === 'move_up');
                 redirect($location);
             case 'apply':
@@ -175,12 +201,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     throw new UserError('設定ページでOpenRouter APIキーを登録してください。');
                 }
                 $secret = openKey($settings['api_key'], appKey($keyPath, false), $userId);
-                [$messages, $context] = chatContext($db, $current, $message, $targetId);
+                [$messages, $context, $contextPoints] = chatContext($db, $current, $message, $targetId);
                 set_time_limit(55);
                 [$candidate, $result] = completeChat($messages, $settings['model'], $settings['fallback'], $secret);
-                $parsed = parseChat($result['choices'][0]['message']['content'], $context, $targetId);
+                $parsed = parseChat($result['choices'][0]['message']['content'], $context, $targetId, $contextPoints);
                 saveChat($db, $userId, $novelId, $message, $parsed, $settings['model'], $candidate, $result);
-                redirect(novelUrl($novelId, 'chat'));
+                redirect($location);
             default:
                 throw new UserError('操作が見つかりません。');
         }
@@ -209,7 +235,8 @@ unset($_SESSION['notice'], $_SESSION['error'], $_SESSION['chat_draft']);
 $current = null;
 $showSettings = $userId && isset($_GET['settings']);
 $novels = $userId ? query($db, 'SELECT id, title FROM novels WHERE user_id = ? ORDER BY id DESC', [$userId])->fetchAll() : [];
-$blocks = array_fill_keys(array_keys(LAYERS), []);
+$points = $cells = [];
+$selected = $slot = null;
 $messages = $proposals = $usage = [];
 $target = null;
 $settings = [];
@@ -253,18 +280,30 @@ if ($userId && $showSettings) {
             }
             $view = true;
         } else {
+            $points = timelinePoints($db, $id);
             foreach (query($db, 'SELECT * FROM blocks WHERE novel_id = ? ORDER BY position, id', [$id])->fetchAll() as $item) {
-                $blocks[$item['layer']][] = $item;
+                $cells[$item['layer']][$item['point_id']][$item['id']] = $item;
             }
             $messages = array_reverse(query($db, 'SELECT * FROM messages WHERE novel_id = ? ORDER BY id DESC LIMIT 30', [$id])->fetchAll());
             if ($messages) {
-                foreach (query($db, 'SELECT p.* FROM proposals p JOIN messages m ON m.id = p.message_id
+                foreach (query($db, 'SELECT p.*, COALESCE(b.point_id, p.point_id) AS display_point
+                    FROM proposals p JOIN messages m ON m.id = p.message_id LEFT JOIN blocks b ON b.id = p.block_id AND b.novel_id = m.novel_id
                     WHERE m.novel_id = ? AND p.message_id >= ? ORDER BY p.id', [$id, $messages[0]['id']])->fetchAll() as $proposal) {
                     $proposals[$proposal['message_id']][] = $proposal;
                 }
             }
             if ($assistId = number($_GET['assist'] ?? null)) {
                 $target = block($db, $id, $assistId);
+            }
+            if ($editId = number($_GET['edit'] ?? $assistId)) {
+                $selected = block($db, $id, $editId);
+            } elseif (isset($_GET['point'])) {
+                $pointId = number($_GET['point']);
+                $layer = $_GET['layer'] ?? null;
+                if (!isset($points[$pointId]) || !is_string($layer) || !isset(LAYERS[$layer])) {
+                    throw new UserError('追加先の時点またはレーンが見つかりません。');
+                }
+                $slot = ['point_id' => $pointId, 'layer' => $layer];
             }
         }
     } catch (UserError $failure) {

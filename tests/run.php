@@ -56,7 +56,7 @@ check(sealKey('sk-or-v1-dummy', $key, 1) !== $wrapped, 'fresh key encryption mus
 rejects(fn () => openKey($wrapped, $key, 2), 'cross-user encrypted key accepted');
 echo "PASS: OpenRouter key encryption and user binding\n";
 
-[$outbound, $context] = chatContext($db, novel($db, 1, $id), '次の描写を提案して', 0);
+[$outbound, $context, $contextPoints] = chatContext($db, novel($db, 1, $id), '次の描写を提案して', 0);
 check(!str_contains(json_encode($outbound, JSON_UNESCAPED_UNICODE), '別の小説。'), 'cross-novel context sent');
 $generated = [
     'reply' => '提案があります。',
@@ -84,9 +84,9 @@ $rejectRequest = static function () use (&$noFallback): array {
 };
 rejects(fn () => completeChat($outbound, 'provider/primary', 'provider/backup', 'dummy', $rejectRequest), 'authentication errors must fail');
 check($noFallback === 1, 'authentication error incorrectly triggers fallback');
-check(parseChat('ただの返答', $context, 0) === ['ただの返答', []], 'plain-text reply should not produce changes');
-check(parseChat($result['choices'][0]['message']['content'], $context, $sceneId)[1] === [], 'targeted request can mutate outside target');
-$parsed = parseChat($result['choices'][0]['message']['content'], $context, 0);
+check(parseChat('ただの返答', $context, 0, $contextPoints) === ['ただの返答', []], 'plain-text reply should not produce changes');
+check(parseChat($result['choices'][0]['message']['content'], $context, $sceneId, $contextPoints)[1] === [], 'targeted request can mutate outside target');
+$parsed = parseChat($result['choices'][0]['message']['content'], $context, 0, $contextPoints);
 check(count($parsed[1]) === 2, 'proposal validation discarded valid proposals or accepted invalid ones');
 saveChat($db, 1, $id, '次の描写を提案して', $parsed, 'provider/primary', $candidate, $result);
 check(manuscript($db, $id) === "雨が降った。\n\n朝になった。", 'manual mode unexpectedly changed manuscript');
@@ -104,6 +104,34 @@ check(block($db, $id, (int) $world['id'])['body'] === '作者が手で変更。'
 $usage = query($db, 'SELECT * FROM llm_usage WHERE user_id = ? ORDER BY id DESC LIMIT 1', [1])->fetch();
 check($usage['actual_model'] === 'provider/actual' && $usage['completion_tokens'] === 4 && $usage['cost'] === .001, 'actual usage missing');
 echo "PASS: chat transport fallback, proposal isolation, review, stale edit protection, auto-apply and usage\n";
+
+$firstPoint = array_key_first($contextPoints);
+$laterPoint = addPoint($db, $id, '3年後');
+$foreignPoint = array_key_first(timelinePoints($db, $other));
+rejects(fn () => addBlock($db, $id, 'world', '外部', '', $foreignPoint), 'cross-novel point used to add a block');
+rejects(fn () => movePoint($db, $id, $foreignPoint, true), 'cross-novel point moved');
+addBlock($db, $id, 'scene', '続き', 'あれから3年。', $laterPoint);
+addBlock($db, $id, 'character', '後年の人物像', '作家になった。', $laterPoint);
+check(str_ends_with(manuscript($db, $id), 'あれから3年。'), 'manuscript does not append later time points');
+movePoint($db, $id, $laterPoint, true);
+check(str_starts_with(manuscript($db, $id), "あれから3年。\n\n雨が降った。"), 'moving a point must reorder the manuscript');
+check(timelinePoints($db, $id)[$laterPoint]['label'] === '3年後', 'moving a point must preserve its label');
+rejects(fn () => saveBlock($db, $id, $sceneId, $foreignPoint, '描写', '変更'), 'cross-novel point used to move a block');
+saveBlock($db, $id, $sceneId, $laterPoint, '雨', 'また雨が降った。');
+check(str_starts_with(manuscript($db, $id), "あれから3年。\n\nまた雨が降った。"), 'moved scene was not appended inside its destination');
+
+[$outbound, $context, $contextPoints] = chatContext($db, novel($db, 1, $id), '時点を指定して設定を追加', 0);
+check(array_key_first($contextPoints) === $laterPoint && array_key_last($contextPoints) === $firstPoint, 'AI context points are not chronological');
+$placement = parseChat(json_encode(['reply' => '世界設定を整理しました', 'proposals' => [
+    ['layer' => 'world', 'block_id' => null, 'point_id' => $laterPoint, 'title' => '3年後の世界', 'body' => '季節が変わった。'],
+    ['layer' => 'scene', 'block_id' => null, 'point_id' => $foreignPoint, 'title' => '却下', 'body' => '別の小説の時点'],
+]], JSON_THROW_ON_ERROR), $context, 0, $contextPoints);
+check(count($placement[1]) === 1, 'AI proposal did not validate its destination point');
+saveChat($db, 1, $id, '時点を指定して設定を追加', $placement, 'provider/primary', $candidate, $result);
+check(query($db, "SELECT point_id FROM blocks WHERE title = '3年後の世界'")->fetchColumn() === $laterPoint, 'AI proposal was not applied to its selected lane and point');
+query($db, 'DELETE FROM novels WHERE id = ?', [$id]);
+check(!timelinePoints($db, $id) && !query($db, 'SELECT id FROM blocks WHERE novel_id = ?', [$id])->fetchColumn(), 'novel deletion must cascade to timeline data');
+echo "PASS: timeline point ownership, node movement, manuscript chronology and AI placement\n";
 
 $cache = [];
 $catalogCalls = 0;

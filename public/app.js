@@ -1,6 +1,17 @@
 const log = document.querySelector('.chat-log');
 if (log) log.scrollTop = log.scrollHeight;
 
+const timeline = document.querySelector('.timeline-scroll');
+const activeCell = timeline?.querySelector('.node[aria-current]')?.closest('td');
+if (activeCell) {
+    const viewport = timeline.getBoundingClientRect();
+    const cell = activeCell.getBoundingClientRect();
+    const lane = timeline.querySelector('.lane-axis').offsetWidth;
+    if (cell.right > viewport.right || cell.left < viewport.left + lane) {
+        timeline.scrollLeft += cell.left - viewport.left - lane;
+    }
+}
+
 const picker = document.querySelector('[data-model-picker]');
 if (picker) {
     const filters = picker.querySelector('[data-model-filters]');

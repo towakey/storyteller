@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-const LAYERS = ['world' => '世界設定', 'environment' => '周辺環境', 'character' => '登場人物', 'scene' => 'タイムライン'];
+const LAYERS = ['world' => '世界設定', 'environment' => '周辺環境', 'character' => '登場人物', 'scene' => '描写'];
 
 final class UserError extends RuntimeException
 {
@@ -37,9 +37,11 @@ function database(string $path): PDO
         umask($mask);
     }
     $db->exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000');
-    if ((int) $db->query('PRAGMA user_version')->fetchColumn() === 0) {
+    if ((int) $db->query('PRAGMA user_version')->fetchColumn() < 2) {
         atomic($db, static function () use ($db): void {
-            $db->exec(<<<'SQL'
+            $version = (int) $db->query('PRAGMA user_version')->fetchColumn();
+            if ($version === 0) {
+                $db->exec(<<<'SQL'
                 CREATE TABLE IF NOT EXISTS users (
                     id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL
                 );
@@ -80,9 +82,52 @@ function database(string $path): PDO
                 CREATE INDEX IF NOT EXISTS user_usage ON llm_usage(user_id, id);
                 PRAGMA user_version = 1;
                 SQL);
+            }
+            if ($version < 2) {
+                migrateTimeline($db);
+            }
         });
     }
     return $db;
+}
+
+function migrateTimeline(PDO $db): void
+{
+    $db->exec(<<<'SQL'
+        CREATE TABLE timeline_points (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, novel_id INTEGER NOT NULL REFERENCES novels(id) ON DELETE CASCADE,
+            label TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL
+        );
+        CREATE INDEX timeline_order ON timeline_points(novel_id, position);
+        ALTER TABLE blocks ADD COLUMN point_id INTEGER REFERENCES timeline_points(id);
+        ALTER TABLE proposals ADD COLUMN point_id INTEGER REFERENCES timeline_points(id);
+        DROP INDEX IF EXISTS one_world_per_novel;
+        CREATE INDEX blocks_in_cell ON blocks(novel_id, point_id, layer, position);
+        INSERT INTO timeline_points (novel_id, position)
+            SELECT novel_id, ROW_NUMBER() OVER (PARTITION BY novel_id ORDER BY position, id)
+            FROM blocks WHERE layer = 'scene';
+        INSERT INTO timeline_points (novel_id, position)
+            SELECT id, 1 FROM novels WHERE NOT EXISTS (SELECT 1 FROM timeline_points WHERE novel_id = novels.id);
+        WITH ranked AS (
+            SELECT id, ROW_NUMBER() OVER (PARTITION BY novel_id ORDER BY position, id) AS step
+            FROM blocks WHERE layer = 'scene'
+        )
+        UPDATE blocks SET point_id = (
+            SELECT id FROM timeline_points WHERE novel_id = blocks.novel_id
+                AND position = COALESCE((SELECT step FROM ranked WHERE id = blocks.id), 1)
+        );
+        -- Requests already running during an update can still use the old INSERT.
+        CREATE TRIGGER place_legacy_block AFTER INSERT ON blocks WHEN NEW.point_id IS NULL
+        BEGIN
+            INSERT INTO timeline_points (novel_id, position)
+                SELECT NEW.novel_id, 1 WHERE NOT EXISTS (SELECT 1 FROM timeline_points WHERE novel_id = NEW.novel_id);
+            UPDATE blocks SET point_id = (
+                SELECT id FROM timeline_points WHERE novel_id = NEW.novel_id
+                ORDER BY CASE WHEN NEW.layer = 'scene' THEN -position ELSE position END LIMIT 1
+            ) WHERE id = NEW.id;
+        END;
+        PRAGMA user_version = 2;
+        SQL);
 }
 
 function text(mixed $value, int $limit, string $label, bool $required = true): string
@@ -129,7 +174,8 @@ function createNovel(PDO $db, int $userId, string $title): int
     return atomic($db, static function () use ($db, $userId, $title): int {
         query($db, 'INSERT INTO novels (user_id, title) VALUES (?, ?)', [$userId, $title]);
         $id = (int) $db->lastInsertId();
-        addBlock($db, $id, 'world', '世界の土台', '');
+        $pointId = addPoint($db, $id, '');
+        addBlock($db, $id, 'world', '世界の土台', '', $pointId);
         return $id;
     });
 }
@@ -152,11 +198,63 @@ function block(PDO $db, int $novelId, int $id): array
     return $row;
 }
 
-function addBlock(PDO $db, int $novelId, string $layer, string $title, string $body): void
+function timelinePoints(PDO $db, int $novelId): array
 {
-    query($db, 'INSERT INTO blocks (novel_id, layer, title, body, position)
-        SELECT ?, ?, ?, ?, COALESCE(MAX(position), 0) + 1 FROM blocks WHERE novel_id = ? AND layer = ?',
-        [$novelId, $layer, $title, $body, $novelId, $layer]);
+    return query($db, 'SELECT id, label, position FROM timeline_points WHERE novel_id = ? ORDER BY position, id', [$novelId])
+        ->fetchAll(PDO::FETCH_UNIQUE | PDO::FETCH_ASSOC);
+}
+
+function timelinePoint(PDO $db, int $novelId, int $pointId): array
+{
+    $point = query($db, 'SELECT id, label, position FROM timeline_points WHERE novel_id = ? AND id = ?', [$novelId, $pointId])->fetch();
+    if (!$point) {
+        throw new UserError('時点が見つかりません。');
+    }
+    return $point;
+}
+
+function addPoint(PDO $db, int $novelId, string $label): int
+{
+    query($db, 'INSERT INTO timeline_points (novel_id, label, position)
+        SELECT ?, ?, COALESCE(MAX(position), 0) + 1 FROM timeline_points WHERE novel_id = ?', [$novelId, $label, $novelId]);
+    return (int) $db->lastInsertId();
+}
+
+function movePoint(PDO $db, int $novelId, int $pointId, bool $left): void
+{
+    atomic($db, static function () use ($db, $novelId, $pointId, $left): void {
+        $point = timelinePoint($db, $novelId, $pointId);
+        $neighbor = query($db, 'SELECT id, position FROM timeline_points WHERE novel_id = ? AND position '
+            . ($left ? '< ? ORDER BY position DESC' : '> ? ORDER BY position ASC') . ' LIMIT 1',
+            [$novelId, $point['position']])->fetch();
+        if ($neighbor) {
+            query($db, 'UPDATE timeline_points SET position = ? WHERE id = ?', [$neighbor['position'], $pointId]);
+            query($db, 'UPDATE timeline_points SET position = ? WHERE id = ?', [$point['position'], $neighbor['id']]);
+        }
+    });
+}
+
+function addBlock(PDO $db, int $novelId, string $layer, string $title, string $body, ?int $pointId = null): int
+{
+    if ($pointId === null) {
+        $points = timelinePoints($db, $novelId);
+        $pointId = $layer === 'scene' ? array_key_last($points) : array_key_first($points);
+    }
+    timelinePoint($db, $novelId, $pointId ?? 0);
+    query($db, 'INSERT INTO blocks (novel_id, point_id, layer, title, body, position)
+        SELECT ?, ?, ?, ?, ?, COALESCE(MAX(position), 0) + 1 FROM blocks WHERE novel_id = ? AND point_id = ? AND layer = ?',
+        [$novelId, $pointId, $layer, $title, $body, $novelId, $pointId, $layer]);
+    return (int) $db->lastInsertId();
+}
+
+function saveBlock(PDO $db, int $novelId, int $id, int $pointId, string $title, string $body): void
+{
+    $item = block($db, $novelId, $id);
+    timelinePoint($db, $novelId, $pointId);
+    query($db, 'UPDATE blocks SET title = ?, body = ?, point_id = ?, position = CASE WHEN point_id = ? THEN position
+        ELSE (SELECT COALESCE(MAX(position), 0) + 1 FROM blocks WHERE novel_id = ? AND point_id = ? AND layer = ?) END
+        WHERE id = ? AND novel_id = ?',
+        [$title, $body, $pointId, $pointId, $novelId, $pointId, $item['layer'], $id, $novelId]);
 }
 
 function moveScene(PDO $db, int $novelId, int $id, bool $up): void
@@ -168,9 +266,9 @@ function moveScene(PDO $db, int $novelId, int $id, bool $up): void
         }
         $neighbor = query(
             $db,
-            "SELECT id, position FROM blocks WHERE novel_id = ? AND layer = 'scene' AND position "
+            "SELECT id, position FROM blocks WHERE novel_id = ? AND point_id = ? AND layer = 'scene' AND position "
                 . ($up ? '< ? ORDER BY position DESC' : '> ? ORDER BY position ASC') . ' LIMIT 1',
-            [$novelId, $scene['position']]
+            [$novelId, $scene['point_id'], $scene['position']]
         )->fetch();
         if ($neighbor) {
             query($db, 'UPDATE blocks SET position = ? WHERE id = ?', [$neighbor['position'], $id]);
@@ -181,7 +279,8 @@ function moveScene(PDO $db, int $novelId, int $id, bool $up): void
 
 function manuscript(PDO $db, int $novelId): string
 {
-    $bodies = query($db, "SELECT body FROM blocks WHERE novel_id = ? AND layer = 'scene' AND body <> '' ORDER BY position, id", [$novelId])
+    $bodies = query($db, "SELECT b.body FROM blocks b JOIN timeline_points t ON t.id = b.point_id AND t.novel_id = b.novel_id
+        WHERE b.novel_id = ? AND b.layer = 'scene' AND b.body <> '' ORDER BY t.position, b.position, b.id", [$novelId])
         ->fetchAll(PDO::FETCH_COLUMN);
     return implode("\n\n", $bodies);
 }
@@ -200,7 +299,7 @@ function applyProposal(PDO $db, int $novelId, int $id, ?array $edit = null): voi
     }
     [$title, $body] = $edit ?? [$proposal['title'], $proposal['body']];
     if ($proposal['block_id'] === null) {
-        addBlock($db, $novelId, $proposal['layer'], $title, $body);
+        addBlock($db, $novelId, $proposal['layer'], $title, $body, $proposal['point_id'] === null ? null : (int) $proposal['point_id']);
     } else {
         $current = block($db, $novelId, (int) $proposal['block_id']);
         if ($current['layer'] !== $proposal['layer'] || blockHash($current) !== $proposal['base_hash']) {
