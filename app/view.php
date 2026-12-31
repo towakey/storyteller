@@ -70,7 +70,7 @@ function pointCaption(array $point): string
     <a href="./" class="brand"><span class="brand-mark" aria-hidden="true">✦</span><span>Storyteller<small>WRITING STUDIO</small></span></a>
     <?php if ($userId): ?>
     <nav class="account" aria-label="アカウント">
-        <a class="button secondary" href="?settings=1"<?= $showSettings ? ' aria-current="page"' : '' ?>>OpenRouter 設定</a>
+        <a class="button secondary" href="?settings=1"<?= $showSettings ? ' aria-current="page"' : '' ?>>設定</a>
         <form method="post"><?php fields('logout'); ?><button class="quiet">ログアウト</button></form>
     </nav>
     <?php endif; ?>
@@ -125,7 +125,7 @@ function pointCaption(array $point): string
             <?php if ($notice): ?><p class="alert" role="status"><?= h($notice) ?></p><?php endif; ?>
             <?php if ($showSettings): ?>
                 <p class="eyebrow">STUDIO SETTINGS</p>
-                <h1>OpenRouter 設定</h1>
+                <h1>設定</h1>
                 <section class="panel" id="app-update">
                     <h2>アプリのアップデート</h2>
                     <?php if (!$production): ?>
