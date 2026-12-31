@@ -25,8 +25,19 @@ function editor(string $title, string $body, bool $scene): void
     <?php
 }
 
-function targetFields(array $chatTarget): void
+function editorStateFields(?array $selected, ?array $slot): void
 {
+    if ($selected): ?>
+    <input type="hidden" name="edit" value="<?= (int) $selected['id'] ?>">
+    <?php elseif ($slot): ?>
+    <input type="hidden" name="point" value="<?= (int) $slot['point_id'] ?>">
+    <input type="hidden" name="layer" value="<?= h($slot['layer']) ?>">
+    <?php endif;
+}
+
+function targetFields(array $chatTarget, ?array $selected = null, ?array $slot = null): void
+{
+    editorStateFields($selected, $slot);
     if ($chatTarget['mode'] === 'block'): ?>
     <input type="hidden" name="target" value="<?= $chatTarget['id'] ?>">
     <?php elseif ($chatTarget['mode'] === 'new'): ?>
@@ -127,15 +138,15 @@ function renderTimeline(int $id, array $points, array $cells, ?array $selected, 
     <?php
 }
 
-function renderNodeEditor(int $id, array $points, array $cells, ?array $selected, ?array $slot): void
+function renderNodeEditor(int $id, array $points, array $cells, ?array $selected, ?array $slot, bool $hidden = false): void
 {
     ?>
-                <section class="panel" id="node-editor" aria-labelledby="node-editor-title">
+                <section class="panel" id="node-editor" data-tab-panel="editor" aria-labelledby="node-editor-title"<?= $hidden ? ' hidden' : '' ?>>
                     <?php $active = $selected ?? $slot; ?>
                     <div class="actions editor-heading">
                         <h2 id="node-editor-title"><?= !$active ? 'ノードエディタ' : ($selected ? h($selected['title']) : 'ノードを追加') ?></h2>
                         <?php if ($selected): ?>
-                            <a class="button secondary compact" href="<?= novelUrl($id) ?>&amp;assist=<?= $selected['id'] ?>#chat">AI執筆補助</a>
+                            <a class="button secondary compact" data-assist-node="<?= (int) $selected['id'] ?>" href="<?= novelUrl($id) ?>&amp;edit=<?= (int) $selected['id'] ?>&amp;assist=<?= (int) $selected['id'] ?>&amp;chat=1">AI執筆補助</a>
                         <?php endif; ?>
                     </div>
                     <p class="alert small" role="status" data-partial-status hidden></p>
@@ -189,6 +200,110 @@ function captureFragment(callable $render): string
         ob_end_clean();
         throw $error;
     }
+}
+
+function renderChat(int $id, array $current, array $points, array $cells, array $messages, array $proposals, array $chatTarget, array $draft, string $chatError, ?array $selected = null, ?array $slot = null, bool $hidden = false): void
+{
+    ?>
+        <aside class="panel chat" id="chat" data-tab-panel="chat" aria-labelledby="chat-title"<?= $hidden ? ' hidden' : '' ?>>
+            <div class="chat-header">
+                <div class="eyebrow">✦ WRITING PARTNER</div>
+                <h2 id="chat-title">AI チャット</h2>
+                <span class="badge"><?= $current['auto_apply'] ? '自動反映モード' : '確認して反映' ?></span>
+            </div>
+            <p class="alert small" role="status" data-partial-status hidden></p>
+            <div class="chat-log" tabindex="0" aria-label="会話履歴">
+                <?php if (!$messages): ?>
+                    <p class="empty">物語について相談してみましょう。AIの提案はここに表示されます。</p>
+                <?php endif; ?>
+                <?php foreach ($messages as $message): ?>
+                    <div class="message <?= $message['role'] === 'user' ? 'author' : 'assistant' ?>">
+                        <b><?= $message['role'] === 'user' ? 'あなた' : '✦ 執筆アシスタント' ?></b>
+                        <div class="flow-text"><?= h($message['content']) ?></div>
+                        <?php foreach ($proposals[$message['id']] ?? [] as $proposal): ?>
+                        <details class="proposal"<?= $proposal['applied_at'] === null ? ' open' : '' ?>>
+                            <summary><?= h(LAYERS[$proposal['layer']]) ?> · <?= h($proposal['title']) ?>
+                                <?= $proposal['applied_at'] === null ? '' : '（反映済み）' ?></summary>
+                            <?php
+                            $proposalPoint = $proposal['display_point'];
+                            if ($proposalPoint === null && $proposal['block_id'] === null) {
+                                $proposalPoint = $proposal['layer'] === 'scene' ? array_key_last($points) : array_key_first($points);
+                            }
+                            ?>
+                            <?php if (isset($points[$proposalPoint])): ?><p class="muted small"><?= h(pointCaption($points[$proposalPoint])) ?></p><?php endif; ?>
+                            <div class="flow-text"><?= h($proposal['body']) ?></div>
+                            <?php if ($proposal['applied_at'] === null): ?>
+                            <form method="post">
+                                <?php fields('apply', $id); ?><input type="hidden" name="proposal_id" value="<?= $proposal['id'] ?>"><?php targetFields($chatTarget, $selected, $slot); ?>
+                                <button class="compact"><?= $proposal['block_id'] === null ? '新規項目として反映' : '既存項目に反映' ?></button>
+                            </form>
+                            <details class="edit-proposal"><summary>編集して反映</summary>
+                                <form method="post" class="stack">
+                                    <?php fields('apply', $id); ?><input type="hidden" name="proposal_id" value="<?= $proposal['id'] ?>"><?php targetFields($chatTarget, $selected, $slot); ?>
+                                    <?php editor($proposal['title'], $proposal['body'], $proposal['layer'] === 'scene'); ?>
+                                    <div><button class="compact">編集内容で反映</button></div>
+                                </form>
+                            </details>
+                            <?php endif; ?>
+                        </details>
+                        <?php endforeach; ?>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+            <form method="post" class="stack composer">
+                <?php fields('chat', $id); ?>
+                <?php editorStateFields($selected, $slot); ?>
+                <?php if ($chatError): ?><p class="alert error" role="alert"><?= h($chatError) ?></p><?php endif; ?>
+                <label>対象ノード（任意）
+                    <select name="target" data-chat-target>
+                        <option value="">指定なし（自由に相談）</option>
+                        <option value="new"<?= $chatTarget['mode'] === 'new' ? ' selected' : '' ?>>＋ 新規ノードを作成</option>
+                        <?php foreach (LAYERS as $layerKey => $layerLabel): ?>
+                            <?php
+                            $layerNodes = [];
+                            foreach ($points as $pointId => $point) {
+                                foreach ($cells[$layerKey][$pointId] ?? [] as $item) {
+                                    $layerNodes[] = [$item, $point];
+                                }
+                            }
+                            if (!$layerNodes) {
+                                continue;
+                            }
+                            ?>
+                            <optgroup label="<?= h($layerLabel) ?>">
+                                <?php foreach ($layerNodes as [$item, $point]): ?>
+                                    <option value="<?= $item['id'] ?>"<?= $chatTarget['mode'] === 'block' && $chatTarget['id'] === $item['id'] ? ' selected' : '' ?>><?= h($item['title']) ?>（<?= h(pointCaption($point)) ?>）</option>
+                                <?php endforeach; ?>
+                            </optgroup>
+                        <?php endforeach; ?>
+                    </select>
+                </label>
+                <div class="chat-new-target" data-chat-new-target>
+                    <label>レーン<select name="new_layer">
+                        <option value="">AIに任せる</option>
+                        <?php foreach (LAYERS as $layerKey => $layerLabel): ?>
+                            <option value="<?= $layerKey ?>"<?= ($chatTarget['layer'] ?? null) === $layerKey ? ' selected' : '' ?>><?= h($layerLabel) ?></option>
+                        <?php endforeach; ?>
+                    </select></label>
+                    <label>配置先の時点<select name="new_point">
+                        <option value="">AIに任せる</option>
+                        <?php foreach ($points as $pointId => $point): ?>
+                            <option value="<?= $pointId ?>"<?= ($chatTarget['point_id'] ?? null) === $pointId ? ' selected' : '' ?>><?= h(pointCaption($point)) ?></option>
+                        <?php endforeach; ?>
+                    </select></label>
+                </div>
+                <?php
+                $placeholder = match ($chatTarget['mode']) {
+                    'block' => '例: 五感を使った描写に推敲して',
+                    'new' => '例: この時点で起きる出来事を書いて',
+                    default => '例: この世界の魔法にはどんな制限がある？',
+                };
+                ?>
+                <label>メッセージ<textarea name="message" rows="3" maxlength="6000" placeholder="<?= h($placeholder) ?>" required><?= "\n" . h($draft[0] === $id ? $draft[1] : '') ?></textarea></label>
+                <button>送信する →</button>
+            </form>
+        </aside>
+    <?php
 }
 
 if (!defined('STORYTELLER_VIEW_FUNCTIONS_ONLY')):
@@ -252,8 +367,7 @@ if (!defined('STORYTELLER_VIEW_FUNCTIONS_ONLY')):
         <nav class="outline" aria-label="編集箇所">
             <p class="eyebrow">WORKSPACE</p>
             <a href="#timeline"><span>→</span>タイムライン</a>
-            <a href="#node-editor"><span>◇</span>ノードエディタ</a>
-            <a href="#chat"><span>✦</span>AI チャット</a>
+            <a data-open-chat href="<?= h(workspaceUrl((int) $id, $selected['id'] ?? null, $slot, $chatTarget, true)) ?>"><span>✦</span>AI チャット</a>
         </nav>
         <?php endif; ?>
     </aside>
@@ -374,6 +488,7 @@ if (!defined('STORYTELLER_VIEW_FUNCTIONS_ONLY')):
                     <div class="actions">
                         <a class="button" href="<?= novelUrl($id) ?>&amp;manuscript=1">本文プレビュー</a>
                         <a class="button secondary" href="<?= novelUrl($id) ?>&amp;export=1">TXT書き出し</a>
+                        <a class="button secondary" data-open-chat href="<?= h(workspaceUrl((int) $id, $selected['id'] ?? null, $slot, $chatTarget, true)) ?>">✦ AIチャット</a>
                     </div>
                     <details class="project-settings">
                         <summary>小説の設定</summary>
@@ -399,105 +514,20 @@ if (!defined('STORYTELLER_VIEW_FUNCTIONS_ONLY')):
     </div>
     <?php if ($editingTimeline): ?>
     <?php renderTimeline((int) $id, $points, $cells, $selected, $slot); ?>
-    <div class="split timeline-tools">
-        <?php renderNodeEditor((int) $id, $points, $cells, $selected, $slot); ?>
-        <aside class="panel chat" id="chat" aria-labelledby="chat-title">
-            <div class="chat-header">
-                <div class="eyebrow">✦ WRITING PARTNER</div>
-                <h2 id="chat-title">AI チャット</h2>
-                <span class="badge"><?= $current['auto_apply'] ? '自動反映モード' : '確認して反映' ?></span>
+    <dialog id="workspace-modal" data-active-tab="<?= h($activeTab) ?>"<?= $modalOpen ? ' open' : '' ?> aria-labelledby="modal-title">
+        <div class="modal-head">
+            <div class="modal-tabs" role="tablist">
+                <span id="modal-title" hidden>ノード編集とAIチャット</span>
+                <a role="tab" class="modal-tab" data-modal-tab="editor" aria-selected="<?= $activeTab === 'editor' ? 'true' : 'false' ?>" href="<?= h(workspaceUrl((int) $id, $selected['id'] ?? null, $slot, $chatTarget, false)) ?>">ノード編集</a>
+                <a role="tab" class="modal-tab" data-modal-tab="chat" aria-selected="<?= $activeTab === 'chat' ? 'true' : 'false' ?>" href="<?= h(workspaceUrl((int) $id, $selected['id'] ?? null, $slot, $chatTarget, true)) ?>">AIチャット</a>
             </div>
-            <div class="chat-log" tabindex="0" aria-label="会話履歴">
-                <?php if (!$messages): ?>
-                    <p class="empty">物語について相談してみましょう。AIの提案はここに表示されます。</p>
-                <?php endif; ?>
-                <?php foreach ($messages as $message): ?>
-                    <div class="message <?= $message['role'] === 'user' ? 'author' : 'assistant' ?>">
-                        <b><?= $message['role'] === 'user' ? 'あなた' : '✦ 執筆アシスタント' ?></b>
-                        <div class="flow-text"><?= h($message['content']) ?></div>
-                        <?php foreach ($proposals[$message['id']] ?? [] as $proposal): ?>
-                        <details class="proposal"<?= $proposal['applied_at'] === null ? ' open' : '' ?>>
-                            <summary><?= h(LAYERS[$proposal['layer']]) ?> · <?= h($proposal['title']) ?>
-                                <?= $proposal['applied_at'] === null ? '' : '（反映済み）' ?></summary>
-                            <?php
-                            $proposalPoint = $proposal['display_point'];
-                            if ($proposalPoint === null && $proposal['block_id'] === null) {
-                                $proposalPoint = $proposal['layer'] === 'scene' ? array_key_last($points) : array_key_first($points);
-                            }
-                            ?>
-                            <?php if (isset($points[$proposalPoint])): ?><p class="muted small"><?= h(pointCaption($points[$proposalPoint])) ?></p><?php endif; ?>
-                            <div class="flow-text"><?= h($proposal['body']) ?></div>
-                            <?php if ($proposal['applied_at'] === null): ?>
-                            <form method="post">
-                                <?php fields('apply', $id); ?><input type="hidden" name="proposal_id" value="<?= $proposal['id'] ?>"><?php targetFields($chatTarget); ?>
-                                <button class="compact"><?= $proposal['block_id'] === null ? '新規項目として反映' : '既存項目に反映' ?></button>
-                            </form>
-                            <details class="edit-proposal"><summary>編集して反映</summary>
-                                <form method="post" class="stack">
-                                    <?php fields('apply', $id); ?><input type="hidden" name="proposal_id" value="<?= $proposal['id'] ?>"><?php targetFields($chatTarget); ?>
-                                    <?php editor($proposal['title'], $proposal['body'], $proposal['layer'] === 'scene'); ?>
-                                    <div><button class="compact">編集内容で反映</button></div>
-                                </form>
-                            </details>
-                            <?php endif; ?>
-                        </details>
-                        <?php endforeach; ?>
-                    </div>
-                <?php endforeach; ?>
-            </div>
-            <form method="post" class="stack composer">
-                <?php fields('chat', $id); ?>
-                <?php if ($chatError): ?><p class="alert error" role="alert"><?= h($chatError) ?></p><?php endif; ?>
-                <label>対象ノード（任意）
-                    <select name="target" data-chat-target>
-                        <option value="">指定なし（自由に相談）</option>
-                        <option value="new"<?= $chatTarget['mode'] === 'new' ? ' selected' : '' ?>>＋ 新規ノードを作成</option>
-                        <?php foreach (LAYERS as $layerKey => $layerLabel): ?>
-                            <?php
-                            $layerNodes = [];
-                            foreach ($points as $pointId => $point) {
-                                foreach ($cells[$layerKey][$pointId] ?? [] as $item) {
-                                    $layerNodes[] = [$item, $point];
-                                }
-                            }
-                            if (!$layerNodes) {
-                                continue;
-                            }
-                            ?>
-                            <optgroup label="<?= h($layerLabel) ?>">
-                                <?php foreach ($layerNodes as [$item, $point]): ?>
-                                    <option value="<?= $item['id'] ?>"<?= $chatTarget['mode'] === 'block' && $chatTarget['id'] === $item['id'] ? ' selected' : '' ?>><?= h($item['title']) ?>（<?= h(pointCaption($point)) ?>）</option>
-                                <?php endforeach; ?>
-                            </optgroup>
-                        <?php endforeach; ?>
-                    </select>
-                </label>
-                <div class="chat-new-target" data-chat-new-target>
-                    <label>レーン<select name="new_layer">
-                        <option value="">AIに任せる</option>
-                        <?php foreach (LAYERS as $layerKey => $layerLabel): ?>
-                            <option value="<?= $layerKey ?>"<?= ($chatTarget['layer'] ?? null) === $layerKey ? ' selected' : '' ?>><?= h($layerLabel) ?></option>
-                        <?php endforeach; ?>
-                    </select></label>
-                    <label>配置先の時点<select name="new_point">
-                        <option value="">AIに任せる</option>
-                        <?php foreach ($points as $pointId => $point): ?>
-                            <option value="<?= $pointId ?>"<?= ($chatTarget['point_id'] ?? null) === $pointId ? ' selected' : '' ?>><?= h(pointCaption($point)) ?></option>
-                        <?php endforeach; ?>
-                    </select></label>
-                </div>
-                <?php
-                $placeholder = match ($chatTarget['mode']) {
-                    'block' => '例: 五感を使った描写に推敲して',
-                    'new' => '例: この時点で起きる出来事を書いて',
-                    default => '例: この世界の魔法にはどんな制限がある？',
-                };
-                ?>
-                <label>メッセージ<textarea name="message" rows="3" maxlength="6000" placeholder="<?= h($placeholder) ?>" required><?= "\n" . h($draft[0] === $id ? $draft[1] : '') ?></textarea></label>
-                <button>送信する →</button>
-            </form>
-        </aside>
-    </div>
+            <a class="modal-close quiet compact" data-modal-close href="<?= novelUrl((int) $id) ?>" aria-label="閉じる">×</a>
+        </div>
+        <div class="modal-body">
+            <?php renderNodeEditor((int) $id, $points, $cells, $selected, $slot, $activeTab !== 'editor'); ?>
+            <?php renderChat((int) $id, $current, $points, $cells, $messages, $proposals, $chatTarget, $draft, $chatError, $selected, $slot, $activeTab !== 'chat'); ?>
+        </div>
+    </dialog>
     <?php endif; ?>
 </main>
 <?php endif; ?>

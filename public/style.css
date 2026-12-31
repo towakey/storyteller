@@ -59,7 +59,6 @@ button:disabled { opacity: .42; cursor: default; }
     grid-column: 1 / -1; margin-inline: calc(-1 * var(--layout-gutter)); padding-inline: var(--layout-gutter);
     border-inline: 0; border-radius: 0;
 }
-.timeline-tools { grid-column: 1 / -1; width: 100%; max-width: 82rem; margin-inline: auto; }
 .library { min-width: 0; }
 .library h2 { display: flex; align-items: center; gap: .5rem; }
 .count, .badge { display: inline-block; color: var(--green); background: var(--tint); border-radius: .45rem; padding: .13rem .45rem; font-size: .75rem; font-weight: 700; }
@@ -70,7 +69,6 @@ button:disabled { opacity: .42; cursor: default; }
 .outline a { font-size: .88rem; }
 .outline a span { min-width: 1.25rem; font-size: .68rem; font-weight: 750; }
 .workspace { min-width: 0; }
-.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 22rem); align-items: start; gap: clamp(.8rem, 2vw, 1.55rem); }
 .workspace-heading { margin-bottom: 1.3rem; }
 .panel { min-width: 0; padding: clamp(1rem, 2.4vw, 1.55rem); margin-bottom: 1rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--white); }
 .stack { display: grid; gap: .65rem; }
@@ -122,7 +120,7 @@ details > form, .project-settings > details, .proposal > div { margin-top: .65re
 .node-order, .remove { margin-top: .55rem; }
 .remove summary { color: var(--danger); font-size: .78rem; }
 .empty { color: var(--muted); margin: .6rem 0; font-size: .88rem; }
-.chat { position: sticky; top: 5.5rem; padding: .9rem; }
+.chat { padding: .9rem; }
 .chat-header { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .65rem; margin-bottom: .65rem; }
 .chat-header .eyebrow { width: 100%; }
 .chat-header h2 { margin: 0; }
@@ -151,12 +149,9 @@ th, td { padding: .45rem; border-bottom: 1px solid var(--line); }
 .login .stack { margin-top: 1rem; }
 .login h1 { font-size: clamp(1.65rem, 5vw, 2.2rem); }
 @media (max-width: 65rem) {
-    .split { grid-template-columns: minmax(0, 1fr) minmax(14rem, 17rem); }
     .layout { grid-template-columns: minmax(8rem, 10rem) minmax(0, 1fr); }
 }
 @media (max-width: 52rem) {
-    .split { display: block; }
-    .chat { position: static; }
 }
 @media (max-width: 36rem) {
     .layout { display: block; }
@@ -167,4 +162,32 @@ th, td { padding: .45rem; border-bottom: 1px solid var(--line); }
     .site-header .brand { font-size: 1.05rem; }
     .site-header .account { justify-content: flex-end; }
     .site-header .account .button, .site-header button { font-size: .72rem; min-height: 1.9rem; padding: .22rem .35rem; }
+}
+
+#workspace-modal {
+    width: min(62rem, calc(100vw - 2rem)); height: min(46rem, calc(100vh - 2rem));
+    padding: 0; border: 1px solid var(--line); border-radius: 1rem; background: var(--paper);
+    box-shadow: 0 1.5rem 4rem rgb(32 42 36 / .25);
+}
+#workspace-modal::backdrop { background: rgb(32 42 36 / .45); }
+#workspace-modal[open] { display: flex; flex-direction: column; }
+.modal-head {
+    display: flex; align-items: center; justify-content: space-between; gap: .65rem;
+    padding: .55rem .8rem; border-bottom: 1px solid var(--line); background: var(--white);
+    border-radius: 1rem 1rem 0 0;
+}
+.modal-tabs { display: flex; gap: .35rem; }
+.modal-tab {
+    padding: .4rem .95rem; border: 1px solid transparent; border-radius: .55rem;
+    color: var(--green); font-size: .88rem; font-weight: 650; text-decoration: none;
+}
+.modal-tab[aria-selected="true"] { background: var(--green); color: var(--white); }
+.modal-tab:hover { border-color: #9aaea0; }
+.modal-tab[aria-selected="true"]:hover { border-color: transparent; }
+.modal-close { min-width: 2rem; font-size: 1.25rem; line-height: 1; text-decoration: none; }
+.modal-body { flex: 1; overflow-y: auto; padding: clamp(.8rem, 2vw, 1.3rem); }
+.modal-body > .panel { margin-bottom: 0; }
+#chat .chat-log { max-height: min(42vh, 28rem); }
+@media (max-width: 52rem) {
+    #workspace-modal { width: calc(100vw - 1rem); height: calc(100vh - 1rem); }
 }

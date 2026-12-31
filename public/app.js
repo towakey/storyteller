@@ -1,14 +1,70 @@
 const log = document.querySelector('.chat-log');
 if (log) log.scrollTop = log.scrollHeight;
 
-const chatTargetSelect = document.querySelector('[data-chat-target]');
-const chatNewTarget = document.querySelector('[data-chat-new-target]');
-if (chatTargetSelect && chatNewTarget) {
-    const syncNewTarget = () => {
-        chatNewTarget.hidden = chatTargetSelect.value !== 'new';
-    };
-    chatTargetSelect.addEventListener('change', syncNewTarget);
-    syncNewTarget();
+const syncNewTargetRow = () => {
+    const sel = document.querySelector('[data-chat-target]');
+    const row = document.querySelector('[data-chat-new-target]');
+    if (sel && row) row.hidden = sel.value !== 'new';
+};
+syncNewTargetRow();
+
+const modal = document.querySelector('#workspace-modal');
+
+const tabUrl = chat => {
+    const params = new URLSearchParams(window.location.search);
+    if (chat) {
+        params.set('chat', '1');
+    } else {
+        params.delete('chat');
+    }
+    const query = params.toString();
+    return query ? '?' + query : window.location.pathname;
+};
+
+const syncTabLinks = () => {
+    document.querySelectorAll('[data-modal-tab]').forEach(tabLink => {
+        tabLink.setAttribute('href', tabUrl(tabLink.getAttribute('data-modal-tab') === 'chat'));
+    });
+    document.querySelectorAll('a[data-open-chat]').forEach(link => {
+        link.setAttribute('href', tabUrl(true));
+    });
+};
+
+const replaceUrl = url => {
+    if (typeof url === 'string' && url !== '' && window.history && typeof window.history.replaceState === 'function') {
+        window.history.replaceState(null, '', url);
+        syncTabLinks();
+    }
+};
+
+const syncTabVisibility = tab => {
+    document.querySelectorAll('[data-tab-panel]').forEach(panel => {
+        panel.hidden = panel.getAttribute('data-tab-panel') !== tab;
+    });
+    document.querySelectorAll('[data-modal-tab]').forEach(tabLink => {
+        tabLink.setAttribute('aria-selected', tabLink.getAttribute('data-modal-tab') === tab ? 'true' : 'false');
+    });
+};
+
+const openModal = tab => {
+    if (!(modal instanceof HTMLDialogElement)) return;
+    syncTabVisibility(tab);
+    if (!modal.open) {
+        modal.showModal();
+    }
+};
+
+if (modal instanceof HTMLDialogElement) {
+    if (modal.open) {
+        modal.close();
+        modal.showModal();
+    }
+    syncTabVisibility(modal.getAttribute('data-active-tab') || 'editor');
+    modal.addEventListener('close', () => {
+        const closeLink = modal.querySelector('[data-modal-close]');
+        if (closeLink) replaceUrl(closeLink.getAttribute('href'));
+    });
+    syncTabLinks();
 }
 
 const timeline = document.querySelector('.timeline-scroll');
@@ -46,7 +102,19 @@ const applyTimelineFragments = data => {
     return replaced;
 };
 
-globalThis.StorytellerTimeline = { replaceFragment, applyTimelineFragments };
+const replaceChatFragment = html => {
+    const chatLog = document.querySelector('.chat-log');
+    const stickToBottom = chatLog ? chatLog.scrollTop + chatLog.clientHeight >= chatLog.scrollHeight - 40 : true;
+    const scrollTop = chatLog ? chatLog.scrollTop : 0;
+    if (!replaceFragment('#chat', html)) return false;
+    const replacement = document.querySelector('.chat-log');
+    if (replacement) {
+        replacement.scrollTop = stickToBottom ? replacement.scrollHeight : scrollTop;
+    }
+    return true;
+};
+
+globalThis.StorytellerTimeline = { replaceFragment, applyTimelineFragments, replaceChatFragment, syncTabVisibility };
 
 (() => {
     if (!document.querySelector('#timeline') || !document.querySelector('#node-editor')
@@ -57,26 +125,38 @@ globalThis.StorytellerTimeline = { replaceFragment, applyTimelineFragments };
     let requestSerial = 0;
     let statusTimer;
 
-    const showStatus = (message, isError = false) => {
-        const status = document.querySelector('#node-editor [data-partial-status]');
+    const statusElement = context => {
+        const panel = context?.closest?.('#node-editor, #chat')
+            ?? (document.querySelector('#chat:not([hidden])') || document.querySelector('#node-editor'));
+        return panel ? panel.querySelector('[data-partial-status]') : null;
+    };
+
+    const showStatus = (message, isError = false, context = null, persistent = false) => {
+        const status = statusElement(context);
         if (!status || !message) return;
         clearTimeout(statusTimer);
         status.textContent = message;
         status.classList.toggle('error', isError);
         status.hidden = false;
-        if (!isError) {
+        if (!isError && !persistent) {
             statusTimer = setTimeout(() => {
-                const current = document.querySelector('#node-editor [data-partial-status]');
+                const current = statusElement(context);
                 if (current) current.hidden = true;
             }, 3500);
         }
     };
 
-    const showError = error => {
+    const hideStatus = context => {
+        clearTimeout(statusTimer);
+        const status = statusElement(context);
+        if (status) status.hidden = true;
+    };
+
+    const showError = (error, context = null) => {
         const message = error instanceof TypeError
             ? '通信に失敗しました。接続を確認して再度お試しください。'
             : (error && error.message) || '操作に失敗しました。';
-        showStatus(message, true);
+        showStatus(message, true, context);
     };
 
     const readResponse = async response => {
@@ -106,15 +186,61 @@ globalThis.StorytellerTimeline = { replaceFragment, applyTimelineFragments };
         if (!applyTimelineFragments(data)) {
             throw new Error('画面の一部を更新できませんでした。');
         }
-        if (typeof data.url === 'string' && data.url !== '' && window.history && typeof window.history.replaceState === 'function') {
-            window.history.replaceState(null, '', data.url);
+        if (typeof data.chat === 'string' && data.chat !== '' && !replaceChatFragment(data.chat)) {
+            throw new Error('チャットを更新できませんでした。');
         }
+        replaceUrl(data.url);
+        if (data.modal && typeof data.modal === 'object' && modal instanceof HTMLDialogElement) {
+            if (data.modal.open) {
+                openModal(data.modal.tab === 'chat' ? 'chat' : 'editor');
+            } else if (modal.open) {
+                modal.close();
+            }
+        }
+        syncNewTargetRow();
         showStatus(typeof data.message === 'string' ? data.message : '');
     };
 
     document.addEventListener('click', event => {
         if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        const link = event.target instanceof Element ? event.target.closest('.timeline-table a.node') : null;
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target) return;
+
+        const tabLink = target.closest('a[data-modal-tab]');
+        if (tabLink) {
+            event.preventDefault();
+            openModal(tabLink.getAttribute('data-modal-tab') === 'chat' ? 'chat' : 'editor');
+            replaceUrl(tabLink.getAttribute('href'));
+            return;
+        }
+        const closeLink = target.closest('a[data-modal-close]');
+        if (closeLink) {
+            event.preventDefault();
+            if (modal instanceof HTMLDialogElement && modal.open) modal.close();
+            replaceUrl(closeLink.getAttribute('href'));
+            return;
+        }
+        const chatOpener = target.closest('a[data-open-chat]');
+        if (chatOpener) {
+            event.preventDefault();
+            openModal('chat');
+            replaceUrl(chatOpener.getAttribute('href'));
+            return;
+        }
+        const assistLink = target.closest('a[data-assist-node]');
+        if (assistLink) {
+            event.preventDefault();
+            const select = document.querySelector('[data-chat-target]');
+            if (select) {
+                select.value = assistLink.getAttribute('data-assist-node');
+                syncNewTargetRow();
+            }
+            openModal('chat');
+            replaceUrl(assistLink.getAttribute('href'));
+            return;
+        }
+
+        const link = target.closest('.timeline-table a.node');
         if (!link) return;
         event.preventDefault();
         const requestId = ++requestSerial;
@@ -122,7 +248,6 @@ globalThis.StorytellerTimeline = { replaceFragment, applyTimelineFragments };
         requestPartial(link.href).then(data => {
             if (requestId !== requestSerial) return;
             applyResponse(data);
-            document.querySelector('#node-editor')?.scrollIntoView({ block: 'start', inline: 'nearest' });
         }).catch(error => {
             if (requestId === requestSerial) showError(error);
         }).finally(() => {
@@ -130,24 +255,70 @@ globalThis.StorytellerTimeline = { replaceFragment, applyTimelineFragments };
         });
     });
 
+    const syncTargetUrl = () => {
+        const select = document.querySelector('[data-chat-target]');
+        if (!select) return;
+        const params = new URLSearchParams(window.location.search);
+        params.delete('assist');
+        params.delete('new_layer');
+        params.delete('new_point');
+        if (select.value === 'new') {
+            params.set('assist', 'new');
+            const layer = document.querySelector('[name=new_layer]')?.value;
+            const point = document.querySelector('[name=new_point]')?.value;
+            if (layer) params.set('new_layer', layer);
+            if (point) params.set('new_point', point);
+        } else if (select.value !== '') {
+            params.set('assist', select.value);
+        }
+        const query = params.toString();
+        replaceUrl(query ? '?' + query : window.location.pathname);
+    };
+
+    document.addEventListener('change', event => {
+        if (!(event.target instanceof Element)) return;
+        if (event.target.matches('[data-chat-target]')) {
+            syncNewTargetRow();
+            syncTargetUrl();
+        } else if (event.target.matches('[name=new_layer], [name=new_point]')) {
+            syncTargetUrl();
+        }
+    });
+
     document.addEventListener('submit', event => {
         const form = event.target;
-        if (!(form instanceof HTMLFormElement) || !form.closest('#timeline, #node-editor')) return;
+        if (!(form instanceof HTMLFormElement) || !form.closest('#timeline, #node-editor, #chat')) return;
         event.preventDefault();
         const submitter = event.submitter;
         const body = new FormData(form);
         if (submitter && submitter.name) body.append(submitter.name, submitter.value);
+        if (form.closest('#chat')) {
+            const params = new URLSearchParams(window.location.search);
+            body.delete('edit');
+            body.delete('point');
+            body.delete('layer');
+            if (params.get('edit')) {
+                body.set('edit', params.get('edit'));
+            } else if (params.get('point') && params.get('layer')) {
+                body.set('point', params.get('point'));
+                body.set('layer', params.get('layer'));
+            }
+        }
         const requestId = ++requestSerial;
         if (submitter) {
             submitter.disabled = true;
             submitter.setAttribute('aria-busy', 'true');
         }
+        if (form.querySelector('[name=action]')?.value === 'chat') {
+            showStatus('AIが考えています…', false, form, true);
+        }
         // shortcut: フォーム内の name="action" が form.action を隠すため属性から取得する
         requestPartial(form.getAttribute('action') || window.location.href, { method: 'POST', body }).then(data => {
             if (requestId !== requestSerial) return;
+            hideStatus(form);
             applyResponse(data);
         }).catch(error => {
-            if (requestId === requestSerial) showError(error);
+            if (requestId === requestSerial) showError(error, form);
         }).finally(() => {
             if (submitter && submitter.isConnected) {
                 submitter.disabled = false;

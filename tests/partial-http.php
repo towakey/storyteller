@@ -426,6 +426,27 @@ try {
     check($response['status'] === 404, '小説を跨ぐノード保存が404ではありません');
     check(partialJson($response, '小説を跨ぐノード保存')['ok'] === false, '小説を跨ぐノード保存が拒否されていません');
 
+    $checkDb->exec("INSERT INTO messages (novel_id, role, content) VALUES (" . $novelId . ", 'user', 'テスト'), (" . $novelId . ", 'assistant', '提案があります')");
+    $messageId = (int) $checkDb->lastInsertId();
+    $checkDb->exec("INSERT INTO proposals (message_id, layer, block_id, base_hash, title, body, point_id) VALUES (" . $messageId . ", 'scene', NULL, NULL, '提案シーン', '提案された本文。', " . $firstPointId . ")");
+    $proposalId = (int) $checkDb->lastInsertId();
+    $response = partialHttp('POST', $base, [
+        'csrf' => $csrf,
+        'action' => 'apply',
+        'novel_id' => $novelId,
+        'proposal_id' => $proposalId,
+    ], $ajax, $cookieFile);
+    check($response['status'] === 200, '提案反映の部分応答が200ではありません');
+    $data = partialJson($response, '提案反映');
+    check($data['ok'] === true && $data['message'] === '提案を反映しました。', '提案反映が失敗しました');
+    check(isset($data['chat']) && str_contains($data['chat'], 'id="chat"'), 'チャット断片が返っていません');
+    check(str_contains($data['chat'], '反映済み'), '反映済み表示がチャット断片にありません');
+    check(str_contains($data['chat'], 'data-chat-target'), '対象選択がチャット断片にありません');
+    check(($data['modal']['open'] ?? null) === true && ($data['modal']['tab'] ?? null) === 'chat', 'モーダル状態が不正です');
+    check(str_contains($data['timeline'], '提案シーン'), '反映されたノードがタイムライン断片にありません');
+    check(str_contains($data['url'], 'chat=1'), 'URLにチャット状態がありません');
+    check($checkDb->query("SELECT applied_at FROM proposals WHERE id = " . $proposalId)->fetchColumn() !== null, '提案がDBで反映済みになっていません');
+
     $response = partialHttp('POST', $base, [
         'csrf' => $csrf,
         'action' => 'delete_block',

@@ -50,6 +50,39 @@ function chatTargetQuery(array $target): string
     return '';
 }
 
+function workspaceUrl(int $novelId, ?int $selectedId, ?array $slot, array $target, bool $chat): string
+{
+    $url = novelUrl($novelId);
+    if ($selectedId) {
+        $url .= '&edit=' . $selectedId;
+    } elseif ($slot) {
+        $url .= '&point=' . (int) $slot['point_id'] . '&layer=' . $slot['layer'];
+    }
+    return $url . chatTargetQuery($target) . ($chat ? '&chat=1' : '');
+}
+
+function postedEditorState(PDO $db, int $novelId): array
+{
+    $editId = number($_POST['edit'] ?? null);
+    if ($editId) {
+        try {
+            block($db, $novelId, $editId);
+            return [$editId, null];
+        } catch (UserError) {
+        }
+    }
+    $pointId = number($_POST['point'] ?? null);
+    $layer = $_POST['layer'] ?? null;
+    if ($pointId && is_string($layer) && isset(LAYERS[$layer])) {
+        try {
+            timelinePoint($db, $novelId, $pointId);
+            return [null, ['point_id' => $pointId, 'layer' => $layer]];
+        } catch (UserError) {
+        }
+    }
+    return [null, null];
+}
+
 function submittedBlock(): array
 {
     return [text($_POST['title'] ?? null, 100, '見出し'), text($_POST['body'] ?? null, 12000, '内容', false)];
@@ -103,9 +136,31 @@ function timelineSnapshot(PDO $db, int $novelId, ?int $selectedId = null, ?array
     return captureTimelineFragments($novelId, $points, $cells, $selected, $slot);
 }
 
+function chatSnapshot(PDO $db, array $current, array $target, ?int $selectedId = null, ?array $slot = null): string
+{
+    loadViewFunctions();
+    $novelId = (int) $current['id'];
+    $points = timelinePoints($db, $novelId);
+    $cells = [];
+    foreach (query($db, 'SELECT * FROM blocks WHERE novel_id = ? ORDER BY position, id', [$novelId])->fetchAll() as $item) {
+        $cells[$item['layer']][$item['point_id']][$item['id']] = $item;
+    }
+    $selected = $selectedId ? block($db, $novelId, $selectedId) : null;
+    $messages = array_reverse(query($db, 'SELECT * FROM messages WHERE novel_id = ? ORDER BY id DESC LIMIT 30', [$novelId])->fetchAll());
+    $proposals = [];
+    if ($messages) {
+        foreach (query($db, 'SELECT p.*, COALESCE(b.point_id, p.point_id) AS display_point
+            FROM proposals p JOIN messages m ON m.id = p.message_id LEFT JOIN blocks b ON b.id = p.block_id AND b.novel_id = m.novel_id
+            WHERE m.novel_id = ? AND p.message_id >= ? ORDER BY p.id', [$novelId, $messages[0]['id']])->fetchAll() as $proposal) {
+            $proposals[$proposal['message_id']][] = $proposal;
+        }
+    }
+    return captureFragment(static fn () => renderChat($novelId, $current, $points, $cells, $messages, $proposals, $target, [0, ''], '', $selected, $slot));
+}
+
 function timelinePartialAction(string $action): bool
 {
-    return in_array($action, ['add_point', 'rename_point', 'move_point', 'add_block', 'save_block', 'delete_block', 'move_up', 'move_down'], true);
+    return in_array($action, ['add_point', 'rename_point', 'move_point', 'add_block', 'save_block', 'delete_block', 'move_up', 'move_down', 'chat', 'apply'], true);
 }
 
 function partialErrorStatus(UserError $error): int
@@ -216,6 +271,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $location = novelUrl($novelId);
         $partialUrl = $location;
         $partialSelectedId = null;
+        $partialSlot = null;
+        $partialTarget = ['mode' => 'none'];
         $blockId = number($_POST['block_id'] ?? null);
         $pointId = number($_POST['point_id'] ?? null);
         switch ($action) {
@@ -296,18 +353,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 break;
             case 'apply':
                 try {
-                    $location = novelUrl($novelId) . chatTargetQuery(chatTargetSpec($db, $novelId, $_POST['target'] ?? '', $_POST['new_layer'] ?? null, $_POST['new_point'] ?? null)) . '#chat';
+                    $target = chatTargetSpec($db, $novelId, $_POST['target'] ?? '', $_POST['new_layer'] ?? null, $_POST['new_point'] ?? null);
                 } catch (UserError) {
-                    $location = novelUrl($novelId, 'chat');
+                    $target = ['mode' => 'none'];
                 }
+                [$stateSelectedId, $stateSlot] = postedEditorState($db, $novelId);
+                $location = workspaceUrl($novelId, $stateSelectedId, $stateSlot, $target, true);
                 $id = number($_POST['proposal_id'] ?? null);
                 $edit = isset($_POST['title'], $_POST['body']) ? submittedBlock() : null;
                 atomic($db, static fn () => applyProposal($db, $novelId, $id, $edit));
-                $_SESSION['notice'] = '提案を反映しました。';
-                redirect($location);
+                if (!$partial) {
+                    $_SESSION['notice'] = '提案を反映しました。';
+                    redirect($location);
+                }
+                $partialUrl = $location;
+                $partialSelectedId = $stateSelectedId;
+                $partialSlot = $stateSlot;
+                $partialTarget = $target;
+                break;
             case 'chat':
                 $target = chatTargetSpec($db, $novelId, $_POST['target'] ?? '', $_POST['new_layer'] ?? null, $_POST['new_point'] ?? null);
-                $location = novelUrl($novelId) . chatTargetQuery($target) . '#chat';
+                [$stateSelectedId, $stateSlot] = postedEditorState($db, $novelId);
+                $location = workspaceUrl($novelId, $stateSelectedId, $stateSlot, $target, true);
                 $message = text($_POST['message'] ?? null, 6000, 'メッセージ');
                 $settings = llmSettings($db, $userId);
                 if ($settings['api_key'] === '') {
@@ -319,17 +386,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 [$candidate, $result] = completeChat($messages, $settings['model'], $settings['fallback'], $secret);
                 $parsed = parseChat($result['choices'][0]['message']['content'], $context, $target, $contextPoints);
                 saveChat($db, $userId, $novelId, $message, $parsed, $settings['model'], $candidate, $result);
-                redirect($location);
+                if (!$partial) {
+                    redirect($location);
+                }
+                $partialUrl = $location;
+                $partialSelectedId = $stateSelectedId;
+                $partialSlot = $stateSlot;
+                $partialTarget = $target;
+                break;
             default:
                 throw new UserError('操作が見つかりません。');
         }
         if ($partial && timelinePartialAction($action)) {
+            $isChat = in_array($action, ['chat', 'apply'], true);
+            $modalOpen = $isChat || $partialSelectedId !== null || $partialSlot !== null;
             sendJson(array_merge([
                 'ok' => true,
-                'message' => '保存しました。',
+                'message' => $action === 'apply' ? '提案を反映しました。' : ($action === 'chat' ? '' : '保存しました。'),
                 'url' => $partialUrl,
                 'selected' => $partialSelectedId,
-            ], timelineSnapshot($db, $novelId, $partialSelectedId)));
+                'modal' => ['open' => $modalOpen, 'tab' => $isChat ? 'chat' : 'editor'],
+            ], timelineSnapshot($db, $novelId, $partialSelectedId, $partialSlot),
+                $isChat ? ['chat' => chatSnapshot($db, $current, $partialTarget, $partialSelectedId, $partialSlot)] : []));
         }
         $_SESSION['notice'] = '保存しました。';
     } catch (UserError $error) {
@@ -366,6 +444,8 @@ $points = $cells = [];
 $selected = $slot = null;
 $messages = $proposals = $usage = [];
 $chatTarget = ['mode' => 'none'];
+$modalOpen = false;
+$activeTab = 'editor';
 $settings = [];
 $manuscript = '';
 $view = false;
@@ -433,6 +513,8 @@ if ($userId && $showSettings) {
                 }
                 $slot = ['point_id' => $pointId, 'layer' => $layer];
             }
+            $modalOpen = $selected !== null || $slot !== null || isset($_GET['chat']) || isset($_GET['assist']);
+            $activeTab = isset($_GET['chat']) || (isset($_GET['assist']) && !isset($_GET['edit'])) ? 'chat' : 'editor';
         }
     } catch (UserError $failure) {
         if (partialRequested()) {
@@ -451,17 +533,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && partialRequested()) {
         sendJson(['ok' => false, 'error' => '編集対象が見つかりません。'], 404);
     }
     $id = (int) $current['id'];
-    $url = novelUrl($id);
-    if ($selected) {
-        $url = nodeUrl($id, (int) $selected['id']);
-    } elseif ($slot) {
-        $url = novelUrl($id) . '&point=' . $slot['point_id'] . '&layer=' . $slot['layer'] . '#node-editor';
-    }
+    $chat = isset($_GET['chat']);
+    $url = workspaceUrl($id, $selected ? (int) $selected['id'] : null, $slot, $chatTarget, $chat);
     sendJson(array_merge([
         'ok' => true,
         'message' => '',
         'url' => $url,
         'selected' => $selected ? (int) $selected['id'] : null,
+        'modal' => ['open' => $selected !== null || $slot !== null || $chat || isset($_GET['assist']), 'tab' => $chat ? 'chat' : 'editor'],
     ], captureTimelineFragments($id, $points, $cells, $selected, $slot)));
 }
 

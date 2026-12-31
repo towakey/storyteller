@@ -36,7 +36,12 @@ const filters = {
 };
 const picker = { querySelector: () => filters, querySelectorAll: () => [primary, fallback] };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8'), {
-    document: { querySelector: selector => selector === '[data-model-picker]' ? picker : null }
+    document: {
+        querySelector: selector => selector === '[data-model-picker]' ? picker : null,
+        querySelectorAll: () => []
+    },
+    HTMLDialogElement: class {},
+    URLSearchParams
 });
 
 const ids = select => select.options.map(option => option.value);
